@@ -143,8 +143,10 @@ public class FilterPushOutJoinConditionRule extends Rule {
     if (remainFilter.isEmpty()
         && join.getType() == OperatorType.InnerJoin
         && !((InnerJoin) join).isNaturalJoin()
+        && !((InnerJoin) join).isJoinByKey()
+        && ((InnerJoin) join).getJoinColumns().isEmpty()
         && join.getExtraJoinPrefix().isEmpty()) {
-      // 如果InnerJoin保留的filter为空，不是NatureJoin,没有ExtraJoinPrefix,将会退化成CrossJoin，
+      // 如果InnerJoin保留的filter为空，不是NatureJoin,不是USING连接,没有ExtraJoinPrefix,将会退化成CrossJoin，
       // 不过一般来说只要ON条件里正常地包含有两侧列的关系，这种情况是不会出现的
       join =
           new CrossJoin(

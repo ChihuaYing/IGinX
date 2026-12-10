@@ -27,6 +27,7 @@ import cn.edu.tsinghua.iginx.engine.shared.expr.KeyExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.MappingType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
+import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.statement.*;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.FromPartType;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.SubQueryFromPart;
@@ -120,6 +121,50 @@ public class ParseTest {
     statement = (UnarySelectStatement) TestUtils.buildStatement(selectStr);
     assertEquals(new HashSet<>(Arrays.asList("root.a", "root.b")), statement.getPathSet());
     assertEquals("root.a > root.b", statement.getFilter().toString());
+  }
+
+  private static String filterOf(String selectStr) {
+    return ((UnarySelectStatement) TestUtils.buildStatement(selectStr)).getFilter().toString();
+  }
+
+  private static void assertParseError(String sql, String message) {
+    SQLParserException e =
+        assertThrows(SQLParserException.class, () -> TestUtils.buildStatement(sql));
+    assertTrue(e.getMessage(), e.getMessage().contains(message));
+  }
+
+  @Test
+  public void testKeyInFilter() {
+    assertEquals("(key == 1 || key == 2)", filterOf("SELECT a FROM root WHERE KEY IN (1, 2);"));
+    assertEquals("(key == 1 || key == 2)", filterOf("SELECT a FROM root WHERE key in (2, 1, 2);"));
+    assertEquals("(key == 1 || key == 2)", filterOf("SELECT a FROM root WHERE KEY &in (1, 2);"));
+    assertEquals("(key == 1 || key == 2)", filterOf("SELECT a FROM root WHERE KEY |in (1, 2);"));
+    assertEquals("(key != 1 && key != 2)", filterOf("SELECT a FROM root WHERE KEY NOT IN (1, 2);"));
+    assertEquals(
+        "(key != 1 && key != 2)", filterOf("SELECT a FROM root WHERE KEY &not in (1, 2);"));
+    assertEquals("key == 3", filterOf("SELECT a FROM root WHERE KEY IN (3);"));
+    assertEquals("key != 3", filterOf("SELECT a FROM root WHERE KEY NOT IN (3, 3);"));
+    assertEquals(
+        "((key == 1 || key == 2) && root.a > 10)",
+        filterOf("SELECT a FROM root WHERE KEY IN (1, 2) AND a > 10;"));
+    assertEquals(
+        filterOf("SELECT a FROM root WHERE KEY = 1 OR KEY = 2 OR a = 5;"),
+        filterOf("SELECT a FROM root WHERE KEY IN (1, 2) OR a = 5;"));
+    assertEquals(
+        filterOf("SELECT a FROM root WHERE KEY != 1 AND KEY != 2 AND a > 10;"),
+        filterOf("SELECT a FROM root WHERE KEY NOT IN (1, 2) AND a > 10;"));
+    assertEquals(
+        "!((key == 1 || key == 2))", filterOf("SELECT a FROM root WHERE NOT (KEY IN (1, 2));"));
+    assertEquals("root.a in (1, 2)", filterOf("SELECT a FROM root WHERE a IN (1, 2);"));
+  }
+
+  @Test
+  public void testKeyInFilterErrors() {
+    assertParseError("SELECT a FROM root WHERE KEY IN ();", "at least one value");
+    assertParseError("SELECT a FROM root WHERE KEY IN (1.5);", "integer values");
+    assertParseError("SELECT a FROM root WHERE KEY IN ('1');", "integer values");
+    assertParseError("DELETE FROM root.a WHERE KEY IN (3);", "only supported in SELECT");
+    assertParseError("SELECT a FROM root WHERE KEY IN (SELECT b FROM root);", "KEY IN (subquery)");
   }
 
   @Test

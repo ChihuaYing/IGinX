@@ -67,6 +67,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.ValueToSelectedPath;
 import cn.edu.tsinghua.iginx.engine.shared.source.ConstantSource;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -321,6 +322,25 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
   private RowStream executeInnerJoin(InnerJoin innerJoin, RowStream streamA, RowStream streamB)
       throws PhysicalException {
+    if (!innerJoin.isJoinByKey()) {
+      List<String> extraJoinPaths =
+          RowUtils.getSamePathWithSpecificPrefix(
+              streamA.getHeader(), streamB.getHeader(), innerJoin.getExtraJoinPrefix());
+      if (HeaderUtils.isJoinConditionUnsatisfiable(
+          streamA.getHeader(),
+          streamB.getHeader(),
+          innerJoin.getPrefixA(),
+          innerJoin.getPrefixB(),
+          innerJoin.getFilter(),
+          innerJoin.getJoinColumns(),
+          extraJoinPaths,
+          innerJoin.getExtraJoinPrefix(),
+          innerJoin.isNaturalJoin(),
+          innerJoin.getJoinAlgType())) {
+        return NoMatchJoinLazyStream.of(
+            streamA, streamB, innerJoin.getPrefixA(), innerJoin.getPrefixB(), null, extraJoinPaths);
+      }
+    }
     switch (innerJoin.getJoinAlgType()) {
       case NestedLoopJoin:
         return executeNestedLoopInnerJoin(innerJoin, streamA, streamB);
@@ -350,6 +370,30 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
   private RowStream executeOuterJoin(OuterJoin outerJoin, RowStream streamA, RowStream streamB)
       throws PhysicalException {
+    if (!outerJoin.isJoinByKey()) {
+      List<String> extraJoinPaths =
+          RowUtils.getSamePathWithSpecificPrefix(
+              streamA.getHeader(), streamB.getHeader(), outerJoin.getExtraJoinPrefix());
+      if (HeaderUtils.isJoinConditionUnsatisfiable(
+          streamA.getHeader(),
+          streamB.getHeader(),
+          outerJoin.getPrefixA(),
+          outerJoin.getPrefixB(),
+          outerJoin.getFilter(),
+          outerJoin.getJoinColumns(),
+          extraJoinPaths,
+          outerJoin.getExtraJoinPrefix(),
+          outerJoin.isNaturalJoin(),
+          outerJoin.getJoinAlgType())) {
+        return NoMatchJoinLazyStream.of(
+            streamA,
+            streamB,
+            outerJoin.getPrefixA(),
+            outerJoin.getPrefixB(),
+            outerJoin.getOuterJoinType(),
+            extraJoinPaths);
+      }
+    }
     switch (outerJoin.getJoinAlgType()) {
       case NestedLoopJoin:
         return executeNestedLoopOuterJoin(outerJoin, streamA, streamB);
@@ -379,6 +423,22 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
   private RowStream executeSingleJoin(SingleJoin singleJoin, RowStream streamA, RowStream streamB)
       throws PhysicalException {
+    List<String> extraJoinPaths =
+        RowUtils.getSamePathWithSpecificPrefix(
+            streamA.getHeader(), streamB.getHeader(), singleJoin.getExtraJoinPrefix());
+    if (HeaderUtils.isJoinConditionUnsatisfiable(
+        streamA.getHeader(),
+        streamB.getHeader(),
+        singleJoin.getPrefixA(),
+        singleJoin.getPrefixB(),
+        singleJoin.getFilter(),
+        Collections.emptyList(),
+        extraJoinPaths,
+        singleJoin.getExtraJoinPrefix(),
+        false,
+        singleJoin.getJoinAlgType())) {
+      return NoMatchJoinLazyStream.ofSingleJoin(streamA, streamB, extraJoinPaths);
+    }
     switch (singleJoin.getJoinAlgType()) {
       case NestedLoopJoin:
         return executeNestedLoopMarkJoin(singleJoin, streamA, streamB);
@@ -402,6 +462,23 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
   private RowStream executeMarkJoin(MarkJoin markJoin, RowStream streamA, RowStream streamB)
       throws PhysicalException {
+    List<String> extraJoinPaths =
+        RowUtils.getSamePathWithSpecificPrefix(
+            streamA.getHeader(), streamB.getHeader(), markJoin.getExtraJoinPrefix());
+    if (HeaderUtils.isJoinConditionUnsatisfiable(
+        streamA.getHeader(),
+        streamB.getHeader(),
+        markJoin.getPrefixA(),
+        markJoin.getPrefixB(),
+        markJoin.getFilter(),
+        Collections.emptyList(),
+        extraJoinPaths,
+        markJoin.getExtraJoinPrefix(),
+        false,
+        markJoin.getJoinAlgType())) {
+      return NoMatchJoinLazyStream.ofMarkJoin(
+          streamA, streamB, markJoin.getMarkColumn(), markJoin.isAntiJoin());
+    }
     switch (markJoin.getJoinAlgType()) {
       case NestedLoopJoin:
         return executeNestedLoopMarkJoin(markJoin, streamA, streamB);

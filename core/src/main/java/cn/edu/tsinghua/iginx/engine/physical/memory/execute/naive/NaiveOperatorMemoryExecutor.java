@@ -22,6 +22,7 @@ package cn.edu.tsinghua.iginx.engine.physical.memory.execute.naive;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils.calculateHashJoinPath;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils.checkHeadersComparable;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils.constructNewHead;
+import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils.isJoinConditionUnsatisfiable;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.checkJoinColumns;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.checkNeedTypeCast;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.combineMultipleColumns;
@@ -43,6 +44,7 @@ import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailur
 import cn.edu.tsinghua.iginx.engine.physical.exception.UnexpectedOperatorException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.OperatorMemoryExecutor;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.NoMatchJoinLazyStream;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils;
@@ -733,6 +735,30 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       return executeJoinByKey(tableA, tableB, false, false);
     }
 
+    List<String> extraJoinPaths =
+        getSamePathWithSpecificPrefix(
+            tableA.getHeader(), tableB.getHeader(), innerJoin.getExtraJoinPrefix());
+    if (isJoinConditionUnsatisfiable(
+        tableA.getHeader(),
+        tableB.getHeader(),
+        innerJoin.getPrefixA(),
+        innerJoin.getPrefixB(),
+        innerJoin.getFilter(),
+        innerJoin.getJoinColumns(),
+        extraJoinPaths,
+        innerJoin.getExtraJoinPrefix(),
+        innerJoin.isNaturalJoin(),
+        innerJoin.getJoinAlgType())) {
+      return transformToTable(
+          NoMatchJoinLazyStream.of(
+              rowsView(tableA),
+              rowsView(tableB),
+              innerJoin.getPrefixA(),
+              innerJoin.getPrefixB(),
+              null,
+              extraJoinPaths));
+    }
+
     switch (innerJoin.getJoinAlgType()) {
       case NestedLoopJoin:
         return executeNestedLoopInnerJoin(innerJoin, tableA, tableB);
@@ -1225,6 +1251,30 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       return executeJoinByKey(tableA, tableB, isLeft, isRight);
     }
 
+    List<String> extraJoinPaths =
+        getSamePathWithSpecificPrefix(
+            tableA.getHeader(), tableB.getHeader(), outerJoin.getExtraJoinPrefix());
+    if (isJoinConditionUnsatisfiable(
+        tableA.getHeader(),
+        tableB.getHeader(),
+        outerJoin.getPrefixA(),
+        outerJoin.getPrefixB(),
+        outerJoin.getFilter(),
+        outerJoin.getJoinColumns(),
+        extraJoinPaths,
+        outerJoin.getExtraJoinPrefix(),
+        outerJoin.isNaturalJoin(),
+        outerJoin.getJoinAlgType())) {
+      return transformToTable(
+          NoMatchJoinLazyStream.of(
+              rowsView(tableA),
+              rowsView(tableB),
+              outerJoin.getPrefixA(),
+              outerJoin.getPrefixB(),
+              outerJoin.getOuterJoinType(),
+              extraJoinPaths));
+    }
+
     switch (outerJoin.getJoinAlgType()) {
       case NestedLoopJoin:
         return executeNestedLoopOuterJoin(outerJoin, tableA, tableB);
@@ -1325,11 +1375,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     }
     if (outerType == OuterJoinType.FULL || outerType == OuterJoinType.LEFT) {
       int anotherRowSize =
-          tableB.getHeader().hasKey() && outerJoin.getPrefixB() != null
-              ? rowsB.get(0).getValues().length + 1
-              : rowsB.get(0).getValues().length;
-      anotherRowSize -= joinColumns.size();
-      anotherRowSize -= extraJoinPaths.size();
+          HeaderUtils.anotherRowSize(newHeader, tableA.getHeader(), outerJoin.getPrefixA());
 
       for (int i = 0; i < rowsA.size(); i++) {
         if (!bitmapA.get(i)) {
@@ -1342,11 +1388,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     }
     if (outerType == OuterJoinType.FULL || outerType == OuterJoinType.RIGHT) {
       int anotherRowSize =
-          tableA.getHeader().hasKey() && outerJoin.getPrefixA() != null
-              ? rowsA.get(0).getValues().length + 1
-              : rowsA.get(0).getValues().length;
-      anotherRowSize -= joinColumns.size();
-      anotherRowSize -= extraJoinPaths.size();
+          HeaderUtils.anotherRowSize(newHeader, tableB.getHeader(), outerJoin.getPrefixB());
 
       for (int i = 0; i < rowsB.size(); i++) {
         if (!bitmapB.get(i)) {
@@ -1491,11 +1533,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     }
     if (outerType == OuterJoinType.FULL || outerType == OuterJoinType.LEFT) {
       int anotherRowSize =
-          tableB.getHeader().hasKey() && outerJoin.getPrefixB() != null
-              ? rowsB.get(0).getValues().length + 1
-              : rowsB.get(0).getValues().length;
-      anotherRowSize -= joinColumns.size();
-      anotherRowSize -= extraJoinPaths.size();
+          HeaderUtils.anotherRowSize(newHeader, tableA.getHeader(), outerJoin.getPrefixA());
 
       for (int i = 0; i < rowsA.size(); i++) {
         if (!bitmapA.get(i)) {
@@ -1508,11 +1546,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     }
     if (outerType == OuterJoinType.FULL || outerType == OuterJoinType.RIGHT) {
       int anotherRowSize =
-          tableA.getHeader().hasKey() && outerJoin.getPrefixA() != null
-              ? rowsA.get(0).getValues().length + 1
-              : rowsA.get(0).getValues().length;
-      anotherRowSize -= joinColumns.size();
-      anotherRowSize -= extraJoinPaths.size();
+          HeaderUtils.anotherRowSize(newHeader, tableB.getHeader(), outerJoin.getPrefixB());
 
       for (int i = 0; i < rowsB.size(); i++) {
         if (!bitmapB.get(i)) {
@@ -1797,11 +1831,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     }
 
     if (outerType == OuterJoinType.FULL || outerType == OuterJoinType.LEFT) {
-      int anotherRowSize =
-          headerB.hasKey() ? rowsB.get(0).getValues().length + 1 : rowsB.get(0).getValues().length;
-      if (filter == null) {
-        anotherRowSize -= joinColumns.size();
-      }
+      int anotherRowSize = HeaderUtils.anotherRowSize(newHeader, headerA, outerJoin.getPrefixA());
       for (int i = 0; i < rowsA.size(); i++) {
         if (!bitmapA.get(i)) {
           Row unMatchedRow =
@@ -1812,11 +1842,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       }
     }
     if (outerType == OuterJoinType.FULL || outerType == OuterJoinType.RIGHT) {
-      int anotherRowSize =
-          headerA.hasKey() ? rowsA.get(0).getValues().length + 1 : rowsA.get(0).getValues().length;
-      if (filter == null) {
-        anotherRowSize -= joinColumns.size();
-      }
+      int anotherRowSize = HeaderUtils.anotherRowSize(newHeader, headerB, outerJoin.getPrefixB());
       for (int i = 0; i < rowsB.size(); i++) {
         if (!bitmapB.get(i)) {
           Row unMatchedRow =
@@ -1831,6 +1857,24 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
   private RowStream executeSingleJoin(SingleJoin singleJoin, Table tableA, Table tableB)
       throws PhysicalException {
+    List<String> extraJoinPaths =
+        getSamePathWithSpecificPrefix(
+            tableA.getHeader(), tableB.getHeader(), singleJoin.getExtraJoinPrefix());
+    if (isJoinConditionUnsatisfiable(
+        tableA.getHeader(),
+        tableB.getHeader(),
+        singleJoin.getPrefixA(),
+        singleJoin.getPrefixB(),
+        singleJoin.getFilter(),
+        Collections.emptyList(),
+        extraJoinPaths,
+        singleJoin.getExtraJoinPrefix(),
+        false,
+        singleJoin.getJoinAlgType())) {
+      return transformToTable(
+          NoMatchJoinLazyStream.ofSingleJoin(rowsView(tableA), rowsView(tableB), extraJoinPaths));
+    }
+
     switch (singleJoin.getJoinAlgType()) {
       case NestedLoopJoin:
         return executeNestedLoopSingleJoin(singleJoin, tableA, tableB);
@@ -1858,7 +1902,6 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     List<Row> transformedRows = new ArrayList<>();
     Filter filter = singleJoin.getFilter();
     boolean matched;
-    int anotherRowSize = tableB.getHeader().getFieldSize();
     for (Row rowA : tableA.getRows()) {
       matched = false;
       for (Row rowB : tableB.getRows()) {
@@ -1878,10 +1921,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
         transformedRows.add(joinedRow);
       }
       if (!matched) {
-        Row unmatchedRow =
-            RowUtils.constructUnmatchedRow(
-                newHeader, rowA, singleJoin.getPrefixA(), anotherRowSize, true);
-        transformedRows.add(unmatchedRow);
+        transformedRows.add(RowUtils.constructUnmatchedSingleJoinRow(newHeader, rowA));
       }
     }
     return new Table(newHeader, transformedRows);
@@ -1922,7 +1962,6 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
         constructNewHead(tableA.getHeader(), tableB.getHeader(), true, extraJoinPaths);
 
     List<Row> transformedRows = new ArrayList<>();
-    int anotherRowSize = tableB.getHeader().getFieldSize();
     for (Row rowA : tableA.getRows()) {
       Value value = rowA.getAsValue(joinPathA);
       if (value.isNull()) {
@@ -1950,17 +1989,38 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
         }
       }
       if (!matched) {
-        Row unmatchedRow =
-            RowUtils.constructUnmatchedRow(
-                newHeader, rowA, singleJoin.getPrefixA(), anotherRowSize, true);
-        transformedRows.add(unmatchedRow);
+        transformedRows.add(RowUtils.constructUnmatchedSingleJoinRow(newHeader, rowA));
       }
     }
     return new Table(newHeader, transformedRows);
   }
 
+  /** 与原表共享行列表、游标独立的视图，供按 RowStream 迭代的实现使用。 */
+  private static Table rowsView(Table table) {
+    return new Table(table.getHeader(), table.getRows());
+  }
+
   private RowStream executeMarkJoin(MarkJoin markJoin, Table tableA, Table tableB)
       throws PhysicalException {
+    List<String> extraJoinPaths =
+        getSamePathWithSpecificPrefix(
+            tableA.getHeader(), tableB.getHeader(), markJoin.getExtraJoinPrefix());
+    if (isJoinConditionUnsatisfiable(
+        tableA.getHeader(),
+        tableB.getHeader(),
+        markJoin.getPrefixA(),
+        markJoin.getPrefixB(),
+        markJoin.getFilter(),
+        Collections.emptyList(),
+        extraJoinPaths,
+        markJoin.getExtraJoinPrefix(),
+        false,
+        markJoin.getJoinAlgType())) {
+      return transformToTable(
+          NoMatchJoinLazyStream.ofMarkJoin(
+              rowsView(tableA), rowsView(tableB), markJoin.getMarkColumn(), markJoin.isAntiJoin()));
+    }
+
     switch (markJoin.getJoinAlgType()) {
       case NestedLoopJoin:
         return executeNestedLoopMarkJoin(markJoin, tableA, tableB);

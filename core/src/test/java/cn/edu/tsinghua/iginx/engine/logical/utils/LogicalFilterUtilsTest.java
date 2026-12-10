@@ -21,6 +21,7 @@ package cn.edu.tsinghua.iginx.engine.logical.utils;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
 
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
@@ -38,8 +39,13 @@ import cn.edu.tsinghua.iginx.sql.TestUtils;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.statement.DeleteStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
+import com.google.common.collect.Range;
+import com.google.common.collect.RangeSet;
+import com.google.common.collect.TreeRangeSet;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.stream.Collectors;
 import org.junit.Test;
 
@@ -309,5 +315,88 @@ public class LogicalFilterUtilsTest {
 
   private static boolean isNotEqual(Filter filter) {
     return filter.getType() == FilterType.Value && ((ValueFilter) filter).getOp() != Op.E;
+  }
+
+  @SafeVarargs
+  private static RangeSet<Long> rangeSet(Range<Long>... ranges) {
+    RangeSet<Long> result = TreeRangeSet.create();
+    for (Range<Long> range : ranges) {
+      result.add(range);
+    }
+    return result;
+  }
+
+  @Test
+  public void testKeyRangeSetOfNotEqual() {
+    assertEquals(
+        rangeSet(Range.closed(Long.MIN_VALUE, 2L), Range.closed(4L, Long.MAX_VALUE)),
+        LogicalFilterUtils.keyRangeSetOf(new KeyFilter(Op.NE, 3)));
+  }
+
+  @Test
+  public void testKeyRangeSetOfNotIn() {
+    Filter filter = new AndFilter(Arrays.asList(new KeyFilter(Op.NE, 1), new KeyFilter(Op.NE, 2)));
+    assertEquals(
+        rangeSet(Range.closed(Long.MIN_VALUE, 0L), Range.closed(3L, Long.MAX_VALUE)),
+        LogicalFilterUtils.keyRangeSetOf(filter));
+  }
+
+  @Test
+  public void testKeyRangeSetOfRemovedNot() {
+    Filter filter = LogicalFilterUtils.removeNot(new NotFilter(new KeyFilter(Op.E, 3)));
+    assertEquals(
+        rangeSet(Range.closed(Long.MIN_VALUE, 2L), Range.closed(4L, Long.MAX_VALUE)),
+        LogicalFilterUtils.keyRangeSetOf(filter));
+  }
+
+  @Test
+  public void testKeyRangeSetOfManyNotEqualsDoesNotExplode() {
+    List<Filter> children = new ArrayList<>();
+    for (long key = 1; key <= 1000; key++) {
+      children.add(new KeyFilter(Op.NE, key));
+    }
+    RangeSet<Long> result = LogicalFilterUtils.keyRangeSetOf(new AndFilter(children));
+    assertEquals(
+        rangeSet(Range.closed(Long.MIN_VALUE, 0L), Range.closed(1001L, Long.MAX_VALUE)), result);
+  }
+
+  @Test
+  public void testKeyRangeSetOfAndOr() {
+    Filter filter =
+        new AndFilter(
+            Arrays.asList(
+                new KeyFilter(Op.GE, 0),
+                new OrFilter(
+                    Arrays.asList(
+                        new KeyFilter(Op.L, 2), new KeyFilter(Op.E, 5), new KeyFilter(Op.G, 8)))));
+    assertEquals(
+        rangeSet(Range.closed(0L, 1L), Range.singleton(5L), Range.closed(9L, Long.MAX_VALUE)),
+        LogicalFilterUtils.keyRangeSetOf(filter));
+  }
+
+  @Test
+  public void testKeyRangeSetOfBoundaries() {
+    assertEquals(
+        rangeSet(Range.closed(Long.MIN_VALUE, Long.MAX_VALUE)),
+        LogicalFilterUtils.keyRangeSetOf(new KeyFilter(Op.LE, Long.MAX_VALUE)));
+    assertTrue(LogicalFilterUtils.keyRangeSetOf(new KeyFilter(Op.G, Long.MAX_VALUE)).isEmpty());
+    assertTrue(LogicalFilterUtils.keyRangeSetOf(new KeyFilter(Op.L, Long.MIN_VALUE)).isEmpty());
+    assertEquals(
+        rangeSet(Range.closed(Long.MIN_VALUE, Long.MAX_VALUE - 1)),
+        LogicalFilterUtils.keyRangeSetOf(new KeyFilter(Op.NE, Long.MAX_VALUE)));
+  }
+
+  @Test
+  public void testKeyRangeSetOfNonKeyFilters() {
+    RangeSet<Long> all = rangeSet(Range.closed(Long.MIN_VALUE, Long.MAX_VALUE));
+    Filter keyOrValue =
+        new OrFilter(
+            Arrays.asList(new KeyFilter(Op.E, 1), new ValueFilter("t.v", Op.E, new Value(20L))));
+    assertEquals(all, LogicalFilterUtils.keyRangeSetOf(keyOrValue));
+    assertEquals(all, LogicalFilterUtils.keyRangeSetOf(new BoolFilter(true)));
+    assertTrue(LogicalFilterUtils.keyRangeSetOf(new BoolFilter(false)).isEmpty());
+    Filter contradiction =
+        new AndFilter(Arrays.asList(new KeyFilter(Op.E, 1), new KeyFilter(Op.E, 2)));
+    assertTrue(LogicalFilterUtils.keyRangeSetOf(contradiction).isEmpty());
   }
 }

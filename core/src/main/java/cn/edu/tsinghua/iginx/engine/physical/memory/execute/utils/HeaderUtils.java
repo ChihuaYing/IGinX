@@ -40,6 +40,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.GroupBy;
 import cn.edu.tsinghua.iginx.engine.shared.operator.RowTransform;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Sort;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
+import cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
@@ -267,6 +268,66 @@ public class HeaderUtils {
       }
     }
     return new Pair<>(joinPathA, joinPathB);
+  }
+
+  /**
+   * 连接条件引用的列在某一侧 header 中不存在时返回 true，此时任何行对都不满足连接条件。
+   *
+   * @param joinColumns USING 的列；自然连接传入原始的空列表
+   * @param extraJoinPaths 非空时连接按 extraJoinPaths 进行，不作判断
+   * @param extraJoinPrefix 关联变量；非空而 extraJoinPaths 为空时，关联列的等值条件不可能成立
+   */
+  public static boolean isJoinConditionUnsatisfiable(
+      Header headerA,
+      Header headerB,
+      String prefixA,
+      String prefixB,
+      Filter filter,
+      List<String> joinColumns,
+      List<String> extraJoinPaths,
+      List<String> extraJoinPrefix,
+      boolean isNaturalJoin,
+      JoinAlgType algType) {
+    if (!extraJoinPaths.isEmpty()) {
+      return false;
+    }
+    if (extraJoinPrefix != null && !extraJoinPrefix.isEmpty()) {
+      return true;
+    }
+    if (isNaturalJoin) {
+      return headerA.getFieldSize() == 0 || headerB.getFieldSize() == 0;
+    }
+    if (!joinColumns.isEmpty()) {
+      return joinColumns.stream()
+          .anyMatch(
+              column ->
+                  headerA.indexOf(prefixA + DOT + column) == -1
+                      || headerB.indexOf(prefixB + DOT + column) == -1);
+    }
+    if (algType == JoinAlgType.NestedLoopJoin) {
+      return false;
+    }
+    List<Pair<String, String>> pairs = calculateHashJoinPath(filter);
+    if (pairs == null || pairs.isEmpty()) {
+      return false;
+    }
+    for (Pair<String, String> pair : pairs) {
+      if ((headerA.indexOf(pair.k) != -1 && headerB.indexOf(pair.v) != -1)
+          || (headerA.indexOf(pair.v) != -1 && headerB.indexOf(pair.k) != -1)) {
+        return false;
+      }
+    }
+    return pairs.stream()
+        .anyMatch(
+            pair ->
+                (headerA.indexOf(pair.k) == -1 && headerB.indexOf(pair.k) == -1)
+                    || (headerA.indexOf(pair.v) == -1 && headerB.indexOf(pair.v) == -1));
+  }
+
+  /** 外连接中未匹配行需要补 NULL 的列数：结果 header 的列数减去保留侧在结果行中占的列数。 */
+  public static int anotherRowSize(Header newHeader, Header halfHeader, String halfPrefix) {
+    int halfWidth = halfHeader.getFieldSize() + (halfHeader.hasKey() && halfPrefix != null ? 1 : 0);
+    return newHeader.getFieldSize() - halfWidth;
   }
 
   private static List<Pair<String, String>> calculateHashJoinPath(Filter filter) {

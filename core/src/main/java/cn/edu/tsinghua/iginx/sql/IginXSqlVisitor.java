@@ -1711,6 +1711,8 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
         filterData.setFilter(new NotFilter(filterData.getFilter()));
       }
       return filterData;
+    } else if (ctx.KEY() != null && ctx.array() != null) {
+      return parseKeyInFilter(ctx, statement);
     } else if (ctx.path().isEmpty()
         && ctx.predicateWithSubquery() == null
         && ctx.constant() != null) {
@@ -1769,6 +1771,37 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
         new FilterData(
             new InFilter(path, InFilter.InOp.str2Op(inOperatorContext.getText()), values));
     filterData.addPaths(getPathsFromPredicate(ctx, statement));
+    return filterData;
+  }
+
+  private FilterData parseKeyInFilter(PredicateContext ctx, Statement statement) {
+    if (statement.getType() != StatementType.SELECT) {
+      throw new SQLParserException("KEY IN is only supported in SELECT statement.");
+    }
+    List<ConstantContext> constants = ctx.array().constant();
+    if (constants.isEmpty()) {
+      throw new SQLParserException("KEY IN requires at least one value.");
+    }
+    Set<Long> keys = new TreeSet<>();
+    for (ConstantContext constant : constants) {
+      Object value = parseValue(constant);
+      if (!(value instanceof Long)) {
+        throw new SQLParserException(
+            "KEY IN only accepts integer values, got: " + constant.getText());
+      }
+      keys.add((Long) value);
+    }
+    // KEY 只有一列，&in / |in 与 in 等价
+    boolean isNotIn = InFilter.InOp.str2Op(ctx.inOperator().getText()).isNotOp();
+    Op op = isNotIn ? Op.NE : Op.E;
+    List<Filter> children =
+        keys.stream().map(key -> (Filter) new KeyFilter(op, key)).collect(Collectors.toList());
+    if (children.size() == 1) {
+      return new FilterData(children.get(0));
+    }
+    FilterData filterData =
+        new FilterData(isNotIn ? new AndFilter(children) : new OrFilter(children));
+    filterData.setFlattenable(true);
     return filterData;
   }
 
@@ -1856,6 +1889,9 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     if (ctx.EXISTS() != null) {
       return parseExistsFilter(ctx, statement);
     } else if (ctx.inOperator() != null) {
+      if (ctx.path() != null && ctx.path().getText().equalsIgnoreCase(SQLConstant.KEY)) {
+        throw new SQLParserException("KEY IN (subquery) is not supported.");
+      }
       return parseInSubqueryFilter(ctx, statement, pos);
     } else if (ctx.quantifier() != null) {
       return parseQuantifierComparisonFilter(ctx, statement, pos);
@@ -2315,6 +2351,8 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
     private final List<SubQueryFromPart> subQueryFromPartList;
 
+    private boolean flattenable = false;
+
     public FilterData() {
       this.filter = null;
       this.pathList = new ArrayList<>();
@@ -2334,9 +2372,19 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     }
 
     public void addAll(List<FilterData> filterDataList, FilterType filterType) {
-      List<Filter> filterList =
-          filterDataList.stream().map(FilterData::getFilter).collect(Collectors.toList());
+      List<Filter> filterList = new ArrayList<>();
       for (FilterData filterData : filterDataList) {
+        Filter child = filterData.getFilter();
+        // KEY IN 展开结果与手写的 KEY = a OR KEY = b 保持同样的扁平结构
+        if (filterData.flattenable && filterType == FilterType.Or && child instanceof OrFilter) {
+          filterList.addAll(((OrFilter) child).getChildren());
+        } else if (filterData.flattenable
+            && filterType == FilterType.And
+            && child instanceof AndFilter) {
+          filterList.addAll(((AndFilter) child).getChildren());
+        } else {
+          filterList.add(child);
+        }
         this.pathList.addAll(filterData.getPathList());
         this.subQueryFromPartList.addAll(filterData.getSubQueryFromPartList());
       }
@@ -2352,6 +2400,11 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
     public void setFilter(Filter filter) {
       this.filter = filter;
+      this.flattenable = false;
+    }
+
+    public void setFlattenable(boolean flattenable) {
+      this.flattenable = flattenable;
     }
 
     public void addPath(String path) {

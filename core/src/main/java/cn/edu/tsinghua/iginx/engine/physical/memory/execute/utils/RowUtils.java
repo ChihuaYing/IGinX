@@ -288,7 +288,7 @@ public class RowUtils {
         System.arraycopy(halfRow.getValues(), 0, valuesJoin, 0, halfRow.getValues().length);
       }
     } else {
-      if (halfRow.getHeader().hasKey()) {
+      if (halfRow.getHeader().hasKey() && prefix != null) {
         valuesJoin[anotherRowSize] = halfRow.getKey();
         System.arraycopy(
             halfRow.getValues(), 0, valuesJoin, anotherRowSize + 1, halfRow.getValues().length);
@@ -298,6 +298,15 @@ public class RowUtils {
       }
     }
     return new Row(header, valuesJoin);
+  }
+
+  /** SingleJoin 中左表行没有匹配时的结果行：右表的列补 NULL，左表的 KEY 作为结果行的 KEY。 */
+  public static Row constructUnmatchedSingleJoinRow(Header header, Row rowA) {
+    Object[] values = new Object[header.getFieldSize()];
+    System.arraycopy(rowA.getValues(), 0, values, 0, rowA.getValues().length);
+    return rowA.getHeader().hasKey()
+        ? new Row(header, rowA.getKey(), values)
+        : new Row(header, values);
   }
 
   public static Row constructNewRow(Header header, Row rowA, Row rowB, boolean remainKeyA) {

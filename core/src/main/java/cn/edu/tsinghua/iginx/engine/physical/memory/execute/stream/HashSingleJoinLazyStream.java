@@ -138,11 +138,7 @@ public class HashSingleJoinLazyStream extends BinaryLazyStream {
         throw new PhysicalException("the return value of sub-query has more than one rows");
       }
     } else {
-      int anotherRowSize = streamB.getHeader().getFieldSize();
-      Row unmatchedRow =
-          RowUtils.constructUnmatchedRow(
-              header, rowA, singleJoin.getPrefixA(), anotherRowSize, true);
-      cache.add(unmatchedRow);
+      cache.add(RowUtils.constructUnmatchedSingleJoinRow(header, rowA));
     }
   }
 

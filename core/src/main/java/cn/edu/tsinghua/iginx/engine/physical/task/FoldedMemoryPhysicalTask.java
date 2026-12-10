@@ -31,6 +31,7 @@ import cn.edu.tsinghua.iginx.engine.logical.constraint.ConstraintCheckerManager;
 import cn.edu.tsinghua.iginx.engine.physical.PhysicalEngine;
 import cn.edu.tsinghua.iginx.engine.physical.PhysicalEngineImpl;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.EmptyRowStream;
 import cn.edu.tsinghua.iginx.engine.physical.optimizer.PhysicalOptimizer;
 import cn.edu.tsinghua.iginx.engine.physical.storage.execute.StoragePhysicalTaskExecutor;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
@@ -107,8 +108,14 @@ public class FoldedMemoryPhysicalTask extends MultipleMemoryPhysicalTask {
       streams.add(parentResult.getRowStream());
     }
 
+    // 子查询没有选出任何路径，等价于查询不存在的列，直接返回空结果
+    List<String> selectedPaths = collectSelectedPaths(streams);
+    if (selectedPaths.isEmpty()) {
+      return new TaskExecuteResult(new EmptyRowStream());
+    }
+
     // 根据运行时结果生成最终操作树
-    Operator finalRoot = reGenerateRoot(foldedRoot, streams);
+    Operator finalRoot = fillRootWithPath(foldedRoot, selectedPaths);
     if (!constraintManager.check(finalRoot) || !checker.check(finalRoot)) {
       throw new RuntimeException(
           "Execute Error: can not reconstruct this folded operator to a legal logical tree.");
@@ -150,7 +157,7 @@ public class FoldedMemoryPhysicalTask extends MultipleMemoryPhysicalTask {
     }
   }
 
-  private Operator reGenerateRoot(Operator root, List<RowStream> streams) {
+  private List<String> collectSelectedPaths(List<RowStream> streams) {
     Set<String> set = new HashSet<>();
     List<String> selectedPaths = new ArrayList<>();
     streams.forEach(
@@ -177,8 +184,7 @@ public class FoldedMemoryPhysicalTask extends MultipleMemoryPhysicalTask {
             throw new RuntimeException(e);
           }
         });
-
-    return fillRootWithPath(root, selectedPaths);
+    return selectedPaths;
   }
 
   private Operator fillRootWithPath(Operator operator, List<String> selectedPaths) {
@@ -225,6 +231,9 @@ public class FoldedMemoryPhysicalTask extends MultipleMemoryPhysicalTask {
 
   private Operator unfoldProjectWaitingForPath(
       ProjectWaitingForPath project, List<String> selectedPaths) {
+    if (selectedPaths.isEmpty()) {
+      throw new RuntimeException("selected paths for ProjectWaitingForPath should not be empty.");
+    }
     List<String> pathList =
         SortUtils.mergeAndSortPaths(selectedPaths.stream().distinct().collect(Collectors.toList()));
     TagFilter tagFilter = project.getIncompleteStatement().getTagFilter();

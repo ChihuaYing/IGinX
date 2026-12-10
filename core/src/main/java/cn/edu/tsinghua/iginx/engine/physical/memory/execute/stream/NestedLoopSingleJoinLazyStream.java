@@ -67,12 +67,8 @@ public class NestedLoopSingleJoinLazyStream extends BinaryLazyStream {
     if (lastPartHasInitialized) {
       return;
     }
-    int anotherRowSize = streamB.getHeader().getFieldSize();
     for (Row halfRow : unmatchedStreamARows) {
-      Row unmatchedRow =
-          RowUtils.constructUnmatchedRow(
-              header, halfRow, singleJoin.getPrefixA(), anotherRowSize, true);
-      lastPart.add(unmatchedRow);
+      lastPart.add(RowUtils.constructUnmatchedSingleJoinRow(header, halfRow));
     }
     this.lastPartHasInitialized = true;
   }

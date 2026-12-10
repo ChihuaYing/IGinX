@@ -3455,6 +3455,320 @@ public class SQLSessionIT {
   }
 
   @Test
+  public void testJoinWithMissingSide() {
+    String insert =
+        "INSERT INTO jt(key, a.a, a.b, b.a, b.c) VALUES "
+            + "(1, 1, 1.1, 2, true), (2, 2, 2.1, 4, false), (3, 3, 3.1, null, null);";
+    executor.execute(insert);
+    insert = "INSERT INTO jt(key, c.v, c.w) VALUES (1, 1, 1), (2, null, 2);";
+    executor.execute(insert);
+
+    // jt.a、jt.b 存在，jt.nx、jt.ny 不存在。
+    // 期望行数依次为：只缺左表、只缺右表、两表都缺、两表都存在；-1 表示不断言
+    Object[][] cases = {
+      {"SELECT * FROM %s CROSS JOIN %s;", new int[] {0, 0, 0, 6}},
+      {"SELECT * FROM %s, %s;", new int[] {0, 0, 0, 6}},
+      {"SELECT * FROM %s INNER JOIN %s;", new int[] {0, 0, 0, 6}},
+      {"SELECT * FROM %1$s INNER JOIN %2$s ON %1$s.a > %2$s.a;", new int[] {0, 0, 0, 1}},
+      {"SELECT * FROM %1$s INNER JOIN %2$s ON %1$s.a = %2$s.a;", new int[] {0, 0, 0, 1}},
+      {"SELECT * FROM %s LEFT OUTER JOIN %s;", new int[] {0, 3, 0, 6}},
+      {"SELECT * FROM %s RIGHT OUTER JOIN %s;", new int[] {2, 0, 0, 6}},
+      {"SELECT * FROM %s FULL OUTER JOIN %s;", new int[] {2, 3, 0, 6}},
+      {"SELECT * FROM %1$s LEFT OUTER JOIN %2$s ON %1$s.a > %2$s.a;", new int[] {0, 3, 0, 3}},
+      {"SELECT * FROM %1$s RIGHT OUTER JOIN %2$s ON %1$s.a > %2$s.a;", new int[] {2, 0, 0, 2}},
+      {"SELECT * FROM %1$s FULL OUTER JOIN %2$s ON %1$s.a > %2$s.a;", new int[] {2, 3, 0, 4}},
+      {"SELECT * FROM %1$s LEFT OUTER JOIN %2$s ON %1$s.a = %2$s.a;", new int[] {0, 3, 0, 3}},
+      {"SELECT * FROM %1$s RIGHT OUTER JOIN %2$s ON %1$s.a = %2$s.a;", new int[] {2, 0, 0, 2}},
+      {"SELECT * FROM %1$s FULL OUTER JOIN %2$s ON %1$s.a = %2$s.a;", new int[] {2, 3, 0, 4}},
+      {"SELECT * FROM %s INNER JOIN %s USING a;", new int[] {0, 0, 0, 1}},
+      {"SELECT * FROM %s LEFT OUTER JOIN %s USING a;", new int[] {0, 3, 0, 3}},
+      {"SELECT * FROM %s RIGHT OUTER JOIN %s USING a;", new int[] {2, 0, 0, 2}},
+      // 两表都存在时，FULL OUTER JOIN USING 的右表未匹配行有列错位问题，与缺表无关
+      {"SELECT * FROM %s FULL OUTER JOIN %s USING a;", new int[] {2, 3, 0, -1}},
+      {"SELECT * FROM %s NATURAL JOIN %s;", new int[] {0, 0, 0, 1}},
+      {"SELECT * FROM %s NATURAL LEFT OUTER JOIN %s;", new int[] {0, 3, 0, 3}},
+      {"SELECT * FROM %s NATURAL RIGHT OUTER JOIN %s;", new int[] {2, 0, 0, 2}},
+      {"SELECT * FROM %s INNER JOIN %s USING KEY;", new int[] {0, 0, 0, 2}},
+      {"SELECT * FROM %s LEFT OUTER JOIN %s USING KEY;", new int[] {0, 3, 0, 3}},
+      {"SELECT * FROM %s RIGHT OUTER JOIN %s USING KEY;", new int[] {2, 0, 0, 2}},
+      {"SELECT * FROM %s FULL OUTER JOIN %s USING KEY;", new int[] {2, 3, 0, 3}},
+      {"SELECT a FROM %1$s WHERE a IN (SELECT a FROM %2$s);", new int[] {0, 0, 0, 1}},
+      {"SELECT a FROM %1$s WHERE a NOT IN (SELECT a FROM %2$s);", new int[] {0, 3, 0, 2}},
+    };
+    String[][] tables = {
+      {"jt.nx", "jt.b"}, {"jt.a", "jt.ny"}, {"jt.nx", "jt.ny"}, {"jt.a", "jt.b"}
+    };
+    for (Object[] c : cases) {
+      int[] lineCounts = (int[]) c[1];
+      for (int i = 0; i < tables.length; i++) {
+        if (lineCounts[i] >= 0) {
+          executor.executeAndCompareLineCount(
+              String.format((String) c[0], tables[i][0], tables[i][1]), lineCounts[i]);
+        }
+      }
+    }
+
+    // 缺失一侧没有可合并的同名列，存在一侧的列原样保留，值不错位
+    String statement = "SELECT * FROM jt.nx FULL OUTER JOIN jt.b USING a;";
+    String expected =
+        "ResultSets:\n"
+            + "+------+------+--------+\n"
+            + "|jt.b.a|jt.b.c|jt.b.key|\n"
+            + "+------+------+--------+\n"
+            + "|     2|  true|       1|\n"
+            + "|     4| false|       2|\n"
+            + "+------+------+--------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "SELECT * FROM jt.a FULL OUTER JOIN jt.ny USING a;";
+    expected =
+        "ResultSets:\n"
+            + "+------+------+--------+\n"
+            + "|jt.a.a|jt.a.b|jt.a.key|\n"
+            + "+------+------+--------+\n"
+            + "|     1|   1.1|       1|\n"
+            + "|     2|   2.1|       2|\n"
+            + "|     3|   3.1|       3|\n"
+            + "+------+------+--------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 多列 USING 中只有一部分缺失
+    statement = "SELECT * FROM jt.a FULL OUTER JOIN jt.b USING a, b;";
+    expected =
+        "ResultSets:\n"
+            + "+------+------+--------+------+------+--------+\n"
+            + "|jt.a.a|jt.a.b|jt.a.key|jt.b.a|jt.b.c|jt.b.key|\n"
+            + "+------+------+--------+------+------+--------+\n"
+            + "|     1|   1.1|       1|  null|  null|    null|\n"
+            + "|     2|   2.1|       2|  null|  null|    null|\n"
+            + "|     3|   3.1|       3|  null|  null|    null|\n"
+            + "|  null|  null|    null|     2|  true|       1|\n"
+            + "|  null|  null|    null|     4| false|       2|\n"
+            + "+------+------+--------+------+------+--------+\n"
+            + "Total line number = 5\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 子查询被过滤成 0 行
+    executor.executeAndCompareLineCount(
+        "SELECT * FROM jt.a LEFT OUTER JOIN (SELECT * FROM jt.b WHERE jt.b.a > 100) ON jt.a.a = jt.b.a;",
+        3);
+    executor.executeAndCompareLineCount(
+        "SELECT * FROM jt.a INNER JOIN (SELECT * FROM jt.b WHERE jt.b.a > 100) ON jt.a.a = jt.b.a;",
+        0);
+    executor.executeAndCompareLineCount(
+        "SELECT a FROM jt.a WHERE a IN (SELECT a FROM jt.b WHERE jt.b.a > 100);", 0);
+
+    // 表存在但缺少连接列
+    executor.executeAndCompareLineCount(
+        "SELECT * FROM jt.a INNER JOIN jt.b ON jt.a.b = jt.b.b;", 0);
+    executor.executeAndCompareLineCount(
+        "SELECT * FROM jt.a LEFT OUTER JOIN jt.b ON jt.a.b = jt.b.b;", 3);
+
+    // 同侧条件不影响判断
+    executor.executeAndCompareLineCount(
+        "SELECT * FROM jt.a INNER JOIN jt.ny ON jt.a.a = jt.ny.a AND jt.a.a = jt.a.b;", 0);
+    executor.executeAndCompareLineCount(
+        "SELECT * FROM jt.a LEFT OUTER JOIN jt.ny ON jt.a.a = jt.ny.a AND jt.a.a = jt.a.b;", 3);
+
+    // NOT IN 空子查询保留连接列为 NULL 的行
+    executor.executeAndCompareLineCount("SELECT w FROM jt.c WHERE v IN (SELECT a FROM jt.ny);", 0);
+    executor.executeAndCompareLineCount(
+        "SELECT w FROM jt.c WHERE v NOT IN (SELECT a FROM jt.ny);", 2);
+
+    // 关联子查询在两侧都存在时结果不变
+    executor.executeAndCompareLineCount(
+        "SELECT a FROM jt.a WHERE EXISTS (SELECT a FROM jt.b WHERE jt.b.a = jt.a.a);", 1);
+    statement = "SELECT a, (SELECT c FROM jt.b WHERE jt.b.a = jt.a.a) FROM jt.a;";
+    expected =
+        "ResultSets:\n"
+            + "+---+------+------+\n"
+            + "|key|jt.a.a|jt.b.c|\n"
+            + "+---+------+------+\n"
+            + "|  1|     1|  null|\n"
+            + "|  2|     2|  true|\n"
+            + "|  3|     3|  null|\n"
+            + "+---+------+------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 关联标量子查询的表不存在：保留左表的 KEY
+    statement = "SELECT a, (SELECT c FROM jt.ny WHERE jt.ny.a = jt.a.a) FROM jt.a;";
+    expected =
+        "ResultSets:\n"
+            + "+---+------+\n"
+            + "|key|jt.a.a|\n"
+            + "+---+------+\n"
+            + "|  1|     1|\n"
+            + "|  2|     2|\n"
+            + "|  3|     3|\n"
+            + "+---+------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 非关联标量子查询结果为空：同样保留左表的 KEY
+    statement = "SELECT a, (SELECT c FROM jt.b WHERE jt.b.a > 100) FROM jt.a;";
+    executor.executeAndCompare(statement, expected);
+
+    // 关联变量所在的外层表或列不存在：关联条件不可能成立
+    executor.executeAndCompareLineCount(
+        "SELECT a FROM jt.nx WHERE EXISTS (SELECT a FROM jt.b WHERE jt.b.a = jt.nx.a);", 0);
+    executor.executeAndCompareLineCount(
+        "SELECT a FROM jt.nx WHERE NOT EXISTS (SELECT a FROM jt.b WHERE jt.b.a = jt.nx.a);", 0);
+    executor.executeAndCompareLineCount(
+        "SELECT a, (SELECT c FROM jt.b WHERE jt.b.a = jt.nx.a) FROM jt.nx;", 0);
+    executor.executeAndCompareLineCount(
+        "SELECT a FROM jt.a WHERE EXISTS (SELECT a FROM jt.b WHERE jt.b.a = jt.a.nx);", 0);
+    executor.executeAndCompareLineCount(
+        "SELECT a FROM jt.a WHERE NOT EXISTS (SELECT a FROM jt.b WHERE jt.b.a = jt.a.nx);", 3);
+    executor.executeAndCompareLineCount(
+        "SELECT a, (SELECT c FROM jt.b WHERE jt.b.a = jt.a.nx) FROM jt.a;", 3);
+  }
+
+  @Test
+  public void testJoinUsingWithWhere() {
+    String insert = "INSERT INTO u5(key, ra.v) VALUES (1, 10), (2, 20), (3, 30), (4, 40), (5, 50);";
+    executor.execute(insert);
+    insert = "INSERT INTO u5(key, rb.v, rb.w) VALUES (2, 20, 1), (3, 30, 1);";
+    executor.execute(insert);
+
+    String expected =
+        "ResultSets:\n"
+            + "+---+-------+-------+-------+\n"
+            + "|key|u5.ra.v|u5.rb.v|u5.rb.w|\n"
+            + "+---+-------+-------+-------+\n"
+            + "|  2|     20|     20|      1|\n"
+            + "|  3|     30|     30|      1|\n"
+            + "+---+-------+-------+-------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare("SELECT * FROM u5.ra INNER JOIN u5.rb USING KEY;", expected);
+    executor.executeAndCompare(
+        "SELECT * FROM u5.ra INNER JOIN u5.rb USING KEY WHERE u5.rb.w = 1;", expected);
+
+    expected =
+        "ResultSets:\n"
+            + "+---------+-------+---------+-------+\n"
+            + "|u5.ra.key|u5.ra.v|u5.rb.key|u5.rb.w|\n"
+            + "+---------+-------+---------+-------+\n"
+            + "|        2|     20|        2|      1|\n"
+            + "|        3|     30|        3|      1|\n"
+            + "+---------+-------+---------+-------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare("SELECT * FROM u5.ra INNER JOIN u5.rb USING v;", expected);
+    executor.executeAndCompare(
+        "SELECT * FROM u5.ra INNER JOIN u5.rb USING v WHERE u5.rb.w = 1;", expected);
+
+    expected =
+        "ResultSets:\n"
+            + "+---------+-------+---------+-------+\n"
+            + "|u5.ra.key|u5.ra.v|u5.rb.key|u5.rb.w|\n"
+            + "+---------+-------+---------+-------+\n"
+            + "|        2|     20|        2|      1|\n"
+            + "+---------+-------+---------+-------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(
+        "SELECT * FROM u5.ra INNER JOIN u5.rb USING v WHERE u5.ra.v < u5.rb.w * 25;", expected);
+  }
+
+  @Test
+  public void testKeyInFilter() {
+    String expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|us.d1.s1|us.d1.s2|\n"
+            + "+---+--------+--------+\n"
+            + "|  2|       2|       3|\n"
+            + "|  5|       5|       6|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare("SELECT s1, s2 FROM us.d1 WHERE KEY = 2 OR KEY = 5;", expected);
+    executor.executeAndCompare("SELECT s1, s2 FROM us.d1 WHERE KEY IN (2, 5, 2);", expected);
+    executor.executeAndCompare("SELECT s1, s2 FROM us.d1 WHERE key in (5, 2);", expected);
+    executor.executeAndCompare("SELECT s1, s2 FROM us.d1 WHERE KEY &in (2, 5);", expected);
+
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+\n"
+            + "|key|us.d1.s1|\n"
+            + "+---+--------+\n"
+            + "|  0|       0|\n"
+            + "|  2|       2|\n"
+            + "|  4|       4|\n"
+            + "|  5|       5|\n"
+            + "+---+--------+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(
+        "SELECT s1 FROM us.d1 WHERE KEY < 6 AND KEY != 1 AND KEY != 3;", expected);
+    executor.executeAndCompare(
+        "SELECT s1 FROM us.d1 WHERE KEY < 6 AND KEY NOT IN (1, 3);", expected);
+
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+\n"
+            + "|key|us.d1.s1|\n"
+            + "+---+--------+\n"
+            + "|  2|       2|\n"
+            + "+---+--------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare("SELECT s1 FROM us.d1 WHERE KEY IN (1, 2) AND s1 > 1;", expected);
+
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+\n"
+            + "|key|us.d1.s1|\n"
+            + "+---+--------+\n"
+            + "|  1|       1|\n"
+            + "|  2|       2|\n"
+            + "|  5|       5|\n"
+            + "+---+--------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(
+        "SELECT s1 FROM us.d1 WHERE KEY = 1 OR KEY = 2 OR s1 = 5;", expected);
+    executor.executeAndCompare("SELECT s1 FROM us.d1 WHERE KEY IN (1, 2) OR s1 = 5;", expected);
+
+    expected =
+        "ResultSets:\n"
+            + "+---+----------+\n"
+            + "|key|t.us.d1.s1|\n"
+            + "+---+----------+\n"
+            + "|  1|         1|\n"
+            + "|  3|         3|\n"
+            + "|  5|         5|\n"
+            + "|  7|         7|\n"
+            + "|  9|         9|\n"
+            + "+---+----------+\n"
+            + "Total line number = 5\n";
+    executor.executeAndCompare(
+        "WITH t AS (SELECT s1 FROM us.d1 WHERE KEY < 10) SELECT * FROM t WHERE KEY NOT IN (0, 2, 4, 6, 8);",
+        expected);
+
+    expected =
+        "ResultSets:\n"
+            + "+---+----------+----------+\n"
+            + "|key|x.us.d1.s1|y.us.d1.s2|\n"
+            + "+---+----------+----------+\n"
+            + "|  2|         2|         3|\n"
+            + "|  3|         3|         4|\n"
+            + "+---+----------+----------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(
+        "SELECT * FROM (SELECT s1 FROM us.d1 WHERE KEY IN (1, 2, 3)) AS x "
+            + "INNER JOIN (SELECT s2 FROM us.d1 WHERE KEY NOT IN (1)) AS y USING KEY;",
+        expected);
+
+    executor.executeAndCompareErrMsg(
+        "SELECT s1 FROM us.d1 WHERE KEY IN ();", "KEY IN requires at least one value.");
+    executor.executeAndCompareErrMsg(
+        "SELECT s1 FROM us.d1 WHERE KEY IN (1.5);", "KEY IN only accepts integer values, got: 1.5");
+    executor.executeAndCompareErrMsg(
+        "SELECT s1 FROM us.d1 WHERE KEY IN (SELECT s2 FROM us.d1);",
+        "KEY IN (subquery) is not supported.");
+    executor.executeAndCompareErrMsg(
+        "DELETE FROM us.d1.s1 WHERE KEY IN (1);", "KEY IN is only supported in SELECT statement.");
+  }
+
+  @Test
   public void testJoinByKey() {
     String insert =
         "insert into test1(key, a, b) values (0, 1, 1.5), (1, 2, 2.5), (3, 4, 4.5), (4, 5, 5.5);";
@@ -6067,6 +6381,22 @@ public class SQLSessionIT {
             + "+---+--------+--------+--------+--------+\n"
             + "Total line number = 3\n";
     executor.executeAndCompare(statement, expected);
+
+    // 子查询没有返回任何路径时，结果为空
+    expected = "ResultSets:\n" + "+---+\n" + "|key|\n" + "+---+\n" + "+---+\n" + "Empty set.\n";
+    executor.executeAndCompare(
+        "SELECT VALUE2META(SELECT suffix FROM not_exist) FROM test;", expected);
+    executor.executeAndCompare(
+        "SELECT VALUE2META(SELECT suffix FROM prefix_test WHERE type = \"none\") FROM test;",
+        expected);
+    executor.executeAndCompare(
+        "SELECT VALUE2META(SELECT suffix2 FROM prefix WHERE suffix1 = \"a.b\") FROM test;",
+        expected);
+    executor.executeAndCompare(
+        "SELECT VALUE2META(SELECT suffix FROM not_exist) FROM test WHERE key < 5 ORDER BY key DESC LIMIT 2;",
+        expected);
+    executor.executeAndCompare(
+        "SELECT VALUE2META(SELECT suffix FROM not_exist) FROM test GROUP BY a.b;", expected);
   }
 
   @Test

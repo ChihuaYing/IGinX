@@ -30,7 +30,8 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
 import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.BinaryValueUtils;
-import cn.edu.tsinghua.iginx.utils.Pair;
+import com.google.common.collect.Range;
+import com.google.common.collect.RangeSet;
 import com.mongodb.client.model.Filters;
 import java.util.*;
 import javax.annotation.Nullable;
@@ -67,32 +68,29 @@ public class FilterUtils {
   }
 
   public static Bson getPreFilter(Filter filter) {
-    List<Bson> rangeFilters = new ArrayList<>();
-    for (Pair<Long, Long> range : extractRanges(filter)) {
-      if (range.k < range.v) {
-        Bson leftBound = Filters.gte("_id", range.k);
-        Bson rightBound = Filters.lte("_id", range.v);
-        Bson rangeFilter = Filters.and(leftBound, rightBound);
-        rangeFilters.add(rangeFilter);
-      } else if (range.k.equals(range.v)) {
-        Bson rangeFilter = Filters.eq("_id", range.k);
-        rangeFilters.add(rangeFilter);
-      }
-    }
-    if (rangeFilters.isEmpty()) {
+    RangeSet<Long> keyRanges =
+        LogicalFilterUtils.keyRangeSetOf(LogicalFilterUtils.removeNot(filter));
+    if (keyRanges.encloses(Range.closed(Long.MIN_VALUE, Long.MAX_VALUE))) {
       return new Document();
     }
-    return Filters.or(rangeFilters);
-  }
-
-  private static List<Pair<Long, Long>> extractRanges(Filter filter) {
-    Filter removeNot = LogicalFilterUtils.removeNot(filter);
-    List<KeyRange> ranges = LogicalFilterUtils.getKeyRangesFromFilter(removeNot);
-    List<Pair<Long, Long>> result = new ArrayList<>();
-    for (KeyRange range : ranges) {
-      result.add(new Pair<>(range.getActualBeginKey(), range.getActualEndKey()));
+    if (keyRanges.isEmpty()) {
+      // _id 一定存在，用于表示不匹配任何文档；MongoDB 不接受空的 $or
+      return Filters.exists("_id", false);
     }
-    return result;
+    List<Bson> rangeFilters = new ArrayList<>();
+    for (Range<Long> range : keyRanges.asRanges()) {
+      long begin = range.lowerEndpoint();
+      long end = range.upperEndpoint();
+      if (begin == end) {
+        rangeFilters.add(Filters.eq("_id", begin));
+      } else {
+        rangeFilters.add(Filters.and(Filters.gte("_id", begin), Filters.lte("_id", end)));
+      }
+    }
+    if (rangeFilters.size() == 1) {
+      return rangeFilters.get(0);
+    }
+    return Filters.or(rangeFilters);
   }
 
   @Nullable

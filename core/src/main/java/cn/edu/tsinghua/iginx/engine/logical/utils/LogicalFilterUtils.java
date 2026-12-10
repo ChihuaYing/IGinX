@@ -29,6 +29,10 @@ import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.BinaryValueUtils;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
+import com.google.common.collect.ImmutableRangeSet;
+import com.google.common.collect.Range;
+import com.google.common.collect.RangeSet;
+import com.google.common.collect.TreeRangeSet;
 import java.util.*;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -377,6 +381,83 @@ public class LogicalFilterUtils {
     List<KeyRange> keyRanges = new ArrayList<>();
     extractKeyRange(keyRanges, copy);
     return unionKeyRanges(keyRanges);
+  }
+
+  private static final Range<Long> ALL_KEYS = Range.closed(Long.MIN_VALUE, Long.MAX_VALUE);
+
+  /**
+   * 求查询过滤条件中 KEY 的取值范围（超集），结果中的区间都是闭区间。
+   *
+   * <p>与 {@link #getKeyRangesFromFilter} 不同：支持 {@code !=}，且不做 DNF 展开，多个 {@code !=} 相与时不会指数膨胀。 调用前需先
+   * {@link #removeNot}；非 KEY 条件视为不限制 KEY。
+   */
+  public static RangeSet<Long> keyRangeSetOf(Filter filter) {
+    switch (filter.getType()) {
+      case Key:
+        return keyRangeSetOf((KeyFilter) filter);
+      case And:
+        RangeSet<Long> intersection = TreeRangeSet.create();
+        intersection.add(ALL_KEYS);
+        for (Filter child : ((AndFilter) filter).getChildren()) {
+          intersection.removeAll(keyRangeSetOf(child).complement());
+        }
+        return intersection;
+      case Or:
+        RangeSet<Long> union = TreeRangeSet.create();
+        for (Filter child : ((OrFilter) filter).getChildren()) {
+          union.addAll(keyRangeSetOf(child));
+        }
+        return union;
+      case Bool:
+        return ((BoolFilter) filter).isTrue()
+            ? ImmutableRangeSet.of(ALL_KEYS)
+            : ImmutableRangeSet.of();
+      default:
+        return ImmutableRangeSet.of(ALL_KEYS);
+    }
+  }
+
+  private static RangeSet<Long> keyRangeSetOf(KeyFilter filter) {
+    long value = filter.getValue();
+    RangeSet<Long> result = TreeRangeSet.create();
+    switch (filter.getOp()) {
+      case E:
+      case E_AND:
+        result.add(Range.singleton(value));
+        break;
+      case NE:
+      case NE_AND:
+        if (value != Long.MIN_VALUE) {
+          result.add(Range.closed(Long.MIN_VALUE, value - 1));
+        }
+        if (value != Long.MAX_VALUE) {
+          result.add(Range.closed(value + 1, Long.MAX_VALUE));
+        }
+        break;
+      case L:
+      case L_AND:
+        if (value != Long.MIN_VALUE) {
+          result.add(Range.closed(Long.MIN_VALUE, value - 1));
+        }
+        break;
+      case LE:
+      case LE_AND:
+        result.add(Range.closed(Long.MIN_VALUE, value));
+        break;
+      case G:
+      case G_AND:
+        if (value != Long.MAX_VALUE) {
+          result.add(Range.closed(value + 1, Long.MAX_VALUE));
+        }
+        break;
+      case GE:
+      case GE_AND:
+        result.add(Range.closed(value, Long.MAX_VALUE));
+        break;
+      default:
+        result.add(ALL_KEYS);
+    }
+    return result;
   }
 
   /**

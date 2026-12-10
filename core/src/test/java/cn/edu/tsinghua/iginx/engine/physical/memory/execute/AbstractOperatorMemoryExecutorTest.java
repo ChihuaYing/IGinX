@@ -23,6 +23,7 @@ import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_END_COL;
 import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_START_COL;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -72,7 +73,9 @@ import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import org.junit.Test;
 
 public abstract class AbstractOperatorMemoryExecutorTest {
@@ -1384,6 +1387,402 @@ public abstract class AbstractOperatorMemoryExecutorTest {
 
       RowStream stream = getExecutor().executeBinaryOperator(markJoin, tableA, tableB, null);
       assertStreamEqual(stream, target);
+    }
+  }
+
+  private Table generateMissingTable() {
+    return new Table(new Header(Field.KEY, Collections.emptyList()), Collections.emptyList());
+  }
+
+  private Table generateJoinTableA() {
+    return generateTableFromValues(
+        true,
+        Arrays.asList(new Field("a.a", DataType.INTEGER), new Field("a.b", DataType.DOUBLE)),
+        Arrays.asList(Arrays.asList(1, 1.0), Arrays.asList(2, 2.0), Arrays.asList(null, 3.0)));
+  }
+
+  private Table generateJoinTableB() {
+    return generateTableFromValues(
+        true,
+        Arrays.asList(new Field("b.a", DataType.INTEGER), new Field("b.c", DataType.BOOLEAN)),
+        Arrays.asList(Arrays.asList(2, true), Arrays.asList(5, false)));
+  }
+
+  private RowStream executeJoin(
+      OuterJoinType outerType,
+      Filter filter,
+      List<String> joinColumns,
+      boolean isNaturalJoin,
+      Table tableA,
+      Table tableB)
+      throws PhysicalException {
+    if (outerType == null) {
+      InnerJoin innerJoin =
+          new InnerJoin(
+              EmptySource.EMPTY_SOURCE,
+              EmptySource.EMPTY_SOURCE,
+              "a",
+              "b",
+              filter,
+              joinColumns,
+              isNaturalJoin,
+              JoinAlgType.HashJoin);
+      return getExecutor().executeBinaryOperator(innerJoin, tableA, tableB, null);
+    }
+    OuterJoin outerJoin =
+        new OuterJoin(
+            EmptySource.EMPTY_SOURCE,
+            EmptySource.EMPTY_SOURCE,
+            "a",
+            "b",
+            outerType,
+            filter,
+            joinColumns,
+            isNaturalJoin,
+            JoinAlgType.HashJoin);
+    return getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
+  }
+
+  @Test
+  public void testJoinWithMissingSide() throws PhysicalException {
+    Filter onFilter = new PathFilter("a.a", Op.E, "b.a");
+    List<Field> fieldsWithMissingB =
+        Arrays.asList(
+            new Field("a.key", DataType.LONG),
+            new Field("a.a", DataType.INTEGER),
+            new Field("a.b", DataType.DOUBLE),
+            new Field("b.key", DataType.LONG));
+    List<Field> fieldsWithMissingA =
+        Arrays.asList(
+            new Field("a.key", DataType.LONG),
+            new Field("b.key", DataType.LONG),
+            new Field("b.a", DataType.INTEGER),
+            new Field("b.c", DataType.BOOLEAN));
+
+    // 内连接：ON / USING / NATURAL 缺一侧都返回 0 行
+    assertStreamEqual(
+        executeJoin(
+            null,
+            onFilter,
+            Collections.emptyList(),
+            false,
+            generateJoinTableA(),
+            generateMissingTable()),
+        generateTableFromValues(false, fieldsWithMissingB, Collections.emptyList()));
+    assertStreamEqual(
+        executeJoin(
+            null,
+            null,
+            Collections.singletonList("a"),
+            false,
+            generateMissingTable(),
+            generateJoinTableB()),
+        generateTableFromValues(false, fieldsWithMissingA, Collections.emptyList()));
+    assertStreamEqual(
+        executeJoin(
+            null,
+            null,
+            Collections.emptyList(),
+            true,
+            generateJoinTableA(),
+            generateMissingTable()),
+        generateTableFromValues(false, fieldsWithMissingB, Collections.emptyList()));
+
+    // 同侧条件不影响判断
+    Filter sameSideFilter =
+        new AndFilter(Arrays.asList(onFilter, new PathFilter("a.a", Op.E, "a.b")));
+    assertStreamEqual(
+        executeJoin(
+            null,
+            sameSideFilter,
+            Collections.emptyList(),
+            false,
+            generateJoinTableA(),
+            generateMissingTable()),
+        generateTableFromValues(false, fieldsWithMissingB, Collections.emptyList()));
+
+    // 外连接：保留侧的全部行，另一侧补 NULL
+    Table leftTarget =
+        generateTableFromValues(
+            false,
+            fieldsWithMissingB,
+            Arrays.asList(
+                Arrays.asList(1L, 1, 1.0, null),
+                Arrays.asList(2L, 2, 2.0, null),
+                Arrays.asList(3L, null, 3.0, null)));
+    assertStreamEqual(
+        executeJoin(
+            OuterJoinType.LEFT,
+            onFilter,
+            Collections.emptyList(),
+            false,
+            generateJoinTableA(),
+            generateMissingTable()),
+        leftTarget);
+    leftTarget.reset();
+    assertStreamEqual(
+        executeJoin(
+            OuterJoinType.FULL,
+            null,
+            Collections.singletonList("a"),
+            false,
+            generateJoinTableA(),
+            generateMissingTable()),
+        leftTarget);
+    leftTarget.reset();
+    assertStreamEqual(
+        executeJoin(
+            OuterJoinType.LEFT,
+            null,
+            Collections.emptyList(),
+            true,
+            generateJoinTableA(),
+            generateMissingTable()),
+        leftTarget);
+
+    Table rightTarget =
+        generateTableFromValues(
+            false,
+            fieldsWithMissingA,
+            Arrays.asList(Arrays.asList(null, 1L, 2, true), Arrays.asList(null, 2L, 5, false)));
+    assertStreamEqual(
+        executeJoin(
+            OuterJoinType.RIGHT,
+            onFilter,
+            Collections.emptyList(),
+            false,
+            generateMissingTable(),
+            generateJoinTableB()),
+        rightTarget);
+    rightTarget.reset();
+    // FULL + USING 缺左表：b.a 不能因为合并同名列被删掉，否则右表的值会错位
+    assertStreamEqual(
+        executeJoin(
+            OuterJoinType.FULL,
+            null,
+            Collections.singletonList("a"),
+            false,
+            generateMissingTable(),
+            generateJoinTableB()),
+        rightTarget);
+
+    // 多列 USING 只缺一部分：两侧的列都原样保留
+    Table tableC =
+        generateTableFromValues(
+            true,
+            Collections.singletonList(new Field("b.a", DataType.INTEGER)),
+            Collections.singletonList(Collections.singletonList(2)));
+    assertStreamEqual(
+        executeJoin(
+            OuterJoinType.FULL, null, Arrays.asList("a", "b"), false, generateJoinTableA(), tableC),
+        generateTableFromValues(
+            false,
+            Arrays.asList(
+                new Field("a.key", DataType.LONG),
+                new Field("a.a", DataType.INTEGER),
+                new Field("a.b", DataType.DOUBLE),
+                new Field("b.key", DataType.LONG),
+                new Field("b.a", DataType.INTEGER)),
+            Arrays.asList(
+                Arrays.asList(1L, 1, 1.0, null, null),
+                Arrays.asList(2L, 2, 2.0, null, null),
+                Arrays.asList(3L, null, 3.0, null, null),
+                Arrays.asList(null, null, null, 1L, 2))));
+
+    // 右表有列但 0 行：走正常算法，补 NULL 的列数按 header 计算
+    Table emptyB =
+        generateTableFromValues(
+            true,
+            Arrays.asList(new Field("b.a", DataType.INTEGER), new Field("b.c", DataType.BOOLEAN)),
+            Collections.emptyList());
+    Table tableANoNull =
+        generateTableFromValues(
+            true,
+            Arrays.asList(new Field("a.a", DataType.INTEGER), new Field("a.b", DataType.DOUBLE)),
+            Arrays.asList(Arrays.asList(1, 1.0), Arrays.asList(2, 2.0)));
+    assertStreamEqual(
+        executeJoin(
+            OuterJoinType.LEFT, onFilter, Collections.emptyList(), false, tableANoNull, emptyB),
+        generateTableFromValues(
+            false,
+            Arrays.asList(
+                new Field("a.key", DataType.LONG),
+                new Field("a.a", DataType.INTEGER),
+                new Field("a.b", DataType.DOUBLE),
+                new Field("b.key", DataType.LONG),
+                new Field("b.a", DataType.INTEGER),
+                new Field("b.c", DataType.BOOLEAN)),
+            Arrays.asList(
+                Arrays.asList(1L, 1, 1.0, null, null, null),
+                Arrays.asList(2L, 2, 2.0, null, null, null))));
+  }
+
+  /** 右表带 KEY 但没有前缀时，右表未匹配行不能写入 KEY。 */
+  @Test
+  public void testRightOuterJoinWithoutPrefixB() throws PhysicalException {
+    OuterJoin outerJoin =
+        new OuterJoin(
+            EmptySource.EMPTY_SOURCE,
+            EmptySource.EMPTY_SOURCE,
+            "a",
+            null,
+            OuterJoinType.RIGHT,
+            new PathFilter("a.a", Op.E, "b.a"),
+            Collections.emptyList(),
+            false,
+            JoinAlgType.HashJoin);
+    RowStream stream =
+        getExecutor()
+            .executeBinaryOperator(outerJoin, generateJoinTableA(), generateJoinTableB(), null);
+    assertStreamEqual(
+        stream,
+        generateTableFromValues(
+            false,
+            Arrays.asList(
+                new Field("a.key", DataType.LONG),
+                new Field("a.a", DataType.INTEGER),
+                new Field("a.b", DataType.DOUBLE),
+                new Field("b.a", DataType.INTEGER),
+                new Field("b.c", DataType.BOOLEAN)),
+            Arrays.asList(
+                Arrays.asList(2L, 2, 2.0, 2, true), Arrays.asList(null, null, null, 5, false))));
+  }
+
+  @Test
+  public void testMarkAndSingleJoinWithMissingSide() throws PhysicalException {
+    for (boolean isAntiJoin : new boolean[] {false, true}) {
+      MarkJoin markJoin =
+          new MarkJoin(
+              EmptySource.EMPTY_SOURCE,
+              EmptySource.EMPTY_SOURCE,
+              new PathFilter("a.a", Op.E, "b.a"),
+              "&mark0",
+              isAntiJoin,
+              JoinAlgType.HashJoin);
+      // a.a 为 NULL 的行也要保留：NULL NOT IN (空集) 为真
+      assertStreamEqual(
+          getExecutor()
+              .executeBinaryOperator(markJoin, generateJoinTableA(), generateMissingTable(), null),
+          generateTableFromValues(
+              true,
+              Arrays.asList(
+                  new Field("a.a", DataType.INTEGER),
+                  new Field("a.b", DataType.DOUBLE),
+                  new Field("&mark0", DataType.BOOLEAN)),
+              Arrays.asList(
+                  Arrays.asList(1, 1.0, isAntiJoin),
+                  Arrays.asList(2, 2.0, isAntiJoin),
+                  Arrays.asList(null, 3.0, isAntiJoin))));
+    }
+
+    SingleJoin singleJoin =
+        new SingleJoin(
+            EmptySource.EMPTY_SOURCE,
+            EmptySource.EMPTY_SOURCE,
+            new PathFilter("a.a", Op.E, "b.a"),
+            JoinAlgType.HashJoin);
+    RowStream stream =
+        getExecutor()
+            .executeBinaryOperator(singleJoin, generateJoinTableA(), generateMissingTable(), null);
+    Header header = stream.getHeader();
+    assertTrue(header.hasKey());
+    assertEquals(2, header.getFieldSize());
+    List<Long> keys = new ArrayList<>();
+    while (stream.hasNext()) {
+      Row row = stream.next();
+      keys.add(row.getKey());
+      assertEquals(2, row.getValues().length);
+    }
+    assertEquals(Arrays.asList(1L, 2L, 3L), keys);
+  }
+
+  @Test
+  public void testCorrelatedJoinWithoutCorrelatedColumns() throws PhysicalException {
+    List<String> extraJoinPrefix = Collections.singletonList("x.v");
+    for (boolean isAntiJoin : new boolean[] {false, true}) {
+      MarkJoin markJoin =
+          new MarkJoin(
+              EmptySource.EMPTY_SOURCE,
+              EmptySource.EMPTY_SOURCE,
+              new BoolFilter(true),
+              "&mark0",
+              isAntiJoin,
+              JoinAlgType.HashJoin,
+              extraJoinPrefix);
+      assertStreamEqual(
+          getExecutor()
+              .executeBinaryOperator(markJoin, generateJoinTableA(), generateJoinTableB(), null),
+          generateTableFromValues(
+              true,
+              Arrays.asList(
+                  new Field("a.a", DataType.INTEGER),
+                  new Field("a.b", DataType.DOUBLE),
+                  new Field("&mark0", DataType.BOOLEAN)),
+              Arrays.asList(
+                  Arrays.asList(1, 1.0, isAntiJoin),
+                  Arrays.asList(2, 2.0, isAntiJoin),
+                  Arrays.asList(null, 3.0, isAntiJoin))));
+      RowStream stream =
+          getExecutor()
+              .executeBinaryOperator(markJoin, generateMissingTable(), generateJoinTableB(), null);
+      assertFalse(stream.hasNext());
+    }
+
+    SingleJoin singleJoin =
+        new SingleJoin(
+            EmptySource.EMPTY_SOURCE,
+            EmptySource.EMPTY_SOURCE,
+            new BoolFilter(true),
+            JoinAlgType.HashJoin,
+            extraJoinPrefix);
+    RowStream stream =
+        getExecutor()
+            .executeBinaryOperator(singleJoin, generateJoinTableA(), generateJoinTableB(), null);
+    assertEquals(4, stream.getHeader().getFieldSize());
+    List<Long> keys = new ArrayList<>();
+    while (stream.hasNext()) {
+      Row row = stream.next();
+      keys.add(row.getKey());
+      assertNull(row.getValue("b.a"));
+      assertNull(row.getValue("b.c"));
+    }
+    assertEquals(Arrays.asList(1L, 2L, 3L), keys);
+    stream =
+        getExecutor()
+            .executeBinaryOperator(singleJoin, generateMissingTable(), generateJoinTableB(), null);
+    assertFalse(stream.hasNext());
+  }
+
+  @Test
+  public void testSingleJoinUnmatchedRowKeepsKey() throws PhysicalException {
+    for (JoinAlgType algType :
+        new JoinAlgType[] {JoinAlgType.HashJoin, JoinAlgType.NestedLoopJoin}) {
+      Table tableA =
+          generateTableFromValues(
+              true,
+              Arrays.asList(new Field("a.a", DataType.INTEGER), new Field("a.b", DataType.DOUBLE)),
+              Arrays.asList(Arrays.asList(1, 1.0), Arrays.asList(2, 2.0)));
+      SingleJoin singleJoin =
+          new SingleJoin(
+              EmptySource.EMPTY_SOURCE,
+              EmptySource.EMPTY_SOURCE,
+              new PathFilter("a.a", Op.E, "b.a"),
+              algType);
+      RowStream stream =
+          getExecutor().executeBinaryOperator(singleJoin, tableA, generateJoinTableB(), null);
+      Header header = stream.getHeader();
+      assertTrue(header.hasKey());
+      assertEquals(4, header.getFieldSize());
+      // 流式 NestedLoop 先输出匹配行，再输出未匹配行，因此按 KEY 比较
+      Map<Long, List<Object>> rows = new HashMap<>();
+      while (stream.hasNext()) {
+        Row row = stream.next();
+        rows.put(row.getKey(), Arrays.asList(row.getValues()));
+      }
+      Map<Long, List<Object>> expected = new HashMap<>();
+      expected.put(1L, Arrays.asList(1, 1.0, null, null));
+      expected.put(2L, Arrays.asList(2, 2.0, 2, true));
+      assertEquals(expected, rows);
     }
   }
 
