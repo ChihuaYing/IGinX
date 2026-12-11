@@ -22,6 +22,8 @@ package cn.edu.tsinghua.iginx.sql.statement.frompart;
 import static cn.edu.tsinghua.iginx.engine.shared.Constants.ALL_PATH_SUFFIX;
 import static cn.edu.tsinghua.iginx.sql.SQLConstant.DOT;
 
+import cn.edu.tsinghua.iginx.engine.shared.operator.CteDefinition;
+import cn.edu.tsinghua.iginx.engine.shared.operator.CteScan;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.join.JoinCondition;
 import cn.edu.tsinghua.iginx.sql.statement.select.CommonTableExpression;
@@ -47,6 +49,12 @@ public class CteFromPart implements FromPart {
 
   public Operator getRoot() {
     return cte.getRoot();
+  }
+
+  /** 为本次引用生成算子树：物化的 CTE 生成读取共享结果的 CteScan，否则复制一份 CTE 子树 */
+  public Operator newReferenceRoot() {
+    CteDefinition definition = cte.getDefinition();
+    return definition != null ? new CteScan(definition) : cte.getRoot().copy();
   }
 
   @Override

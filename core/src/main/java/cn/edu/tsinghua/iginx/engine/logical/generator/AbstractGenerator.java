@@ -59,9 +59,14 @@ public abstract class AbstractGenerator implements LogicalGenerator {
     if (statement.getType() != typeMap.get(type)) return null;
     Operator root = generateRoot(statement);
     if (root != null) {
-      for (Optimizer optimizer : optimizerList) {
-        root = optimizer.optimize(root);
-      }
+      root = optimize(root);
+    }
+    return root;
+  }
+
+  protected Operator optimize(Operator root) {
+    for (Optimizer optimizer : optimizerList) {
+      root = optimizer.optimize(root);
     }
     return root;
   }

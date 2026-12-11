@@ -19,6 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.physical.optimizer.naive;
 
+import cn.edu.tsinghua.iginx.engine.logical.utils.OperatorUtils;
 import cn.edu.tsinghua.iginx.engine.shared.constraint.ConstraintManager;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
@@ -47,6 +48,9 @@ class NaiveConstraintManager implements ConstraintManager {
     if (OperatorType.isMultipleOperator(operator.getType())) {
       return checkMultipleOperator((MultipleOperator) operator);
     }
+    if (operator.getType() == OperatorType.CteScan) {
+      return true; // 生产者子树在 check 中单独检查
+    }
     return OperatorType.isGlobalOperator(operator.getType()); // 未能识别的操作符
   }
 
@@ -55,7 +59,15 @@ class NaiveConstraintManager implements ConstraintManager {
     if (root == null) {
       return false;
     }
-    return checkOperator(root);
+    if (!checkOperator(root)) {
+      return false;
+    }
+    for (CteDefinition definition : OperatorUtils.findCteDefinitions(root)) {
+      if (!checkOperator(definition.getRoot())) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private boolean checkBinaryOperator(BinaryOperator binaryOperator) {

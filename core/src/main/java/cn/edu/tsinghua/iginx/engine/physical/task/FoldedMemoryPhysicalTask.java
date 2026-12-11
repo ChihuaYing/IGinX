@@ -31,6 +31,7 @@ import cn.edu.tsinghua.iginx.engine.logical.constraint.ConstraintCheckerManager;
 import cn.edu.tsinghua.iginx.engine.physical.PhysicalEngine;
 import cn.edu.tsinghua.iginx.engine.physical.PhysicalEngineImpl;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.memory.MemoryPhysicalTaskDispatcher;
 import cn.edu.tsinghua.iginx.engine.physical.optimizer.PhysicalOptimizer;
 import cn.edu.tsinghua.iginx.engine.physical.storage.execute.StoragePhysicalTaskExecutor;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
@@ -136,15 +137,19 @@ public class FoldedMemoryPhysicalTask extends MultipleMemoryPhysicalTask {
   private void commitBottomTasks(List<PhysicalTask> bottomTasks) {
     List<StoragePhysicalTask> storageTasks = new ArrayList<>();
     List<GlobalPhysicalTask> globalTasks = new ArrayList<>();
+    List<MemoryPhysicalTask> memoryTasks = new ArrayList<>();
     for (PhysicalTask task : bottomTasks) {
       if (task.getType().equals(TaskType.Storage)) {
         storageTasks.add((StoragePhysicalTask) task);
       } else if (task.getType().equals(TaskType.Global)) {
         globalTasks.add((GlobalPhysicalTask) task);
+      } else {
+        memoryTasks.add((MemoryPhysicalTask) task);
       }
     }
 
     storageTaskExecutor.commit(storageTasks);
+    memoryTasks.forEach(MemoryPhysicalTaskDispatcher.getInstance()::addMemoryTask);
     for (GlobalPhysicalTask globalTask : globalTasks) {
       storageTaskExecutor.executeGlobalTask(globalTask);
     }

@@ -19,12 +19,15 @@
  */
 package cn.edu.tsinghua.iginx.engine.logical.generator;
 
+import static cn.edu.tsinghua.iginx.engine.shared.Constants.ALL_PATH_SUFFIX;
+
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.logical.optimizer.LogicalOptimizerManager;
 import cn.edu.tsinghua.iginx.engine.logical.utils.MetaUtils;
 import cn.edu.tsinghua.iginx.engine.logical.utils.OperatorUtils;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
+import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.FromValueExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.FuncExpression;
@@ -61,6 +64,7 @@ import cn.edu.tsinghua.iginx.sql.statement.frompart.SubQueryFromPart;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.join.JoinCondition;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.join.JoinType;
 import cn.edu.tsinghua.iginx.sql.statement.select.BinarySelectStatement;
+import cn.edu.tsinghua.iginx.sql.statement.select.CommonTableExpression;
 import cn.edu.tsinghua.iginx.sql.statement.select.SelectStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement.QueryType;
@@ -69,9 +73,12 @@ import cn.edu.tsinghua.iginx.utils.SortUtils;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -84,6 +91,11 @@ public class QueryGenerator extends AbstractGenerator {
   private static final QueryGenerator instance = new QueryGenerator();
   private static final FunctionManager functionManager = FunctionManager.getInstance();
   private static final IMetaManager metaManager = DefaultMetaManager.getInstance();
+  private static final Set<OperatorType> PATH_FOLDING_OPERATORS =
+      EnumSet.of(
+          OperatorType.Folded,
+          OperatorType.ValueToSelectedPath,
+          OperatorType.ProjectWaitingForPath);
   private final IPolicy policy =
       PolicyManager.getInstance()
           .getPolicy(ConfigDescriptor.getInstance().getConfig().getPolicyClassName());
@@ -102,17 +114,80 @@ public class QueryGenerator extends AbstractGenerator {
   }
 
   @Override
+  public Operator generate(RequestContext ctx) {
+    Operator root = super.generate(ctx);
+    if (root != null) {
+      List<CteDefinition> definitions =
+          ((SelectStatement) ctx.getStatement())
+              .getCteList().stream()
+                  .map(CommonTableExpression::getDefinition)
+                  .filter(Objects::nonNull)
+                  .collect(Collectors.toList());
+      optimizeCteProducers(root, definitions);
+    }
+    return root;
+  }
+
+  /**
+   * 主查询优化完成后，按声明顺序倒序优化各物化 CTE 的生产者。
+   *
+   * <p>引用某个 CTE 的 CteScan 只会出现在主查询或在它之后声明的 CTE 中，轮到它时这些 CteScan 都已完成列裁剪，生产者只需输出所需列的并集。
+   */
+  private void optimizeCteProducers(Operator mainRoot, List<CteDefinition> definitions) {
+    List<CteScan> cteScans = OperatorUtils.findCteScans(mainRoot);
+    for (int i = definitions.size() - 1; i >= 0; i--) {
+      CteDefinition definition = definitions.get(i);
+      String fullPattern = definition.getName() + ALL_PATH_SUFFIX;
+      Set<String> patterns = new LinkedHashSet<>();
+      boolean referenced = false;
+      boolean needAllColumns = false;
+      for (CteScan cteScan : cteScans) {
+        if (cteScan.getDefinition() != definition) {
+          continue;
+        }
+        referenced = true;
+        for (String pattern : cteScan.getPatterns()) {
+          if (pattern.contains("*") && OperatorUtils.covers(pattern, fullPattern)) {
+            needAllColumns = true;
+          }
+          patterns.add(pattern);
+        }
+      }
+      if (!referenced) {
+        continue;
+      }
+      Operator producer = definition.getRoot();
+      if (!needAllColumns) {
+        producer = new Project(new OperatorSource(producer), new ArrayList<>(patterns), null);
+      }
+      producer = optimize(producer);
+      definition.setRoot(producer);
+      cteScans.addAll(OperatorUtils.findCteScans(producer));
+    }
+  }
+
+  @Override
   protected Operator generateRoot(Statement statement) {
     SelectStatement selectStatement = (SelectStatement) statement;
+    List<CommonTableExpression> cteList = selectStatement.getCteList();
+    Set<CommonTableExpression> toMaterialize =
+        config.isEnableCteMaterialization()
+            ? CteMaterializationPlanner.plan(cteList)
+            : Collections.emptySet();
     // 计算cte的操作符树
-    selectStatement
-        .getCteList()
-        .forEach(
-            cte -> {
-              Operator root = generateRoot(cte.getStatement());
-              root = new Rename(new OperatorSource(root), cte.getAliasList());
-              cte.setRoot(root);
-            });
+    for (int i = 0; i < cteList.size(); i++) {
+      CommonTableExpression cte = cteList.get(i);
+      Operator root = generateRoot(cte.getStatement());
+      root = new Rename(new OperatorSource(root), cte.getAliasList());
+      cte.setRoot(root);
+      // 含路径折叠的计划在执行期才展开，暂不物化
+      if (toMaterialize.contains(cte)
+          && !OperatorUtils.containsOperatorType(root, PATH_FOLDING_OPERATORS)) {
+        cte.setDefinition(new CteDefinition(i, cte.getName(), root));
+      } else {
+        cte.setDefinition(null);
+      }
+    }
 
     // 计算语句的操作符树
     Operator root = generateRoot(selectStatement);
@@ -382,7 +457,7 @@ public class QueryGenerator extends AbstractGenerator {
         break;
       case Cte:
         CteFromPart cteFromPart = (CteFromPart) fromPart;
-        root = cteFromPart.getRoot().copy();
+        root = cteFromPart.newReferenceRoot();
         break;
       case ShowColumns:
         ShowColumnsFromPart showColumnsFromPart = (ShowColumnsFromPart) fromPart;
@@ -454,7 +529,7 @@ public class QueryGenerator extends AbstractGenerator {
                   break;
                 case Cte:
                   CteFromPart cteFromPart = (CteFromPart) fromPart;
-                  root = cteFromPart.getRoot().copy();
+                  root = cteFromPart.newReferenceRoot();
                   break;
                 case ShowColumns:
                   ShowColumnsFromPart showColumnsFromPart = (ShowColumnsFromPart) fromPart;

@@ -59,7 +59,7 @@ public class MultipleMemoryPhysicalTask extends MemoryPhysicalTask {
       return new TaskExecuteResult(
           new PhysicalException("unexpected multiple memory physical task"));
     }
-    if (getFollowerTask() != null) {
+    if (!getFollowerTasks().isEmpty()) {
       return new TaskExecuteResult(
           new PhysicalException("multiple memory physical task shouldn't have follower task"));
     }

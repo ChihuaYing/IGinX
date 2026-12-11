@@ -20,12 +20,15 @@
 package cn.edu.tsinghua.iginx.sql.statement.select;
 
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
+import cn.edu.tsinghua.iginx.engine.shared.operator.CteDefinition;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
 import cn.edu.tsinghua.iginx.sql.SQLConstant;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 public class CommonTableExpression {
 
@@ -36,6 +39,15 @@ public class CommonTableExpression {
   private final SelectStatement statement;
 
   private Operator root;
+
+  // 主查询中引用本 CTE 的次数
+  private int mainQueryReferences = 0;
+
+  // 其他 CTE 定义中引用本 CTE 的次数，key 为引用方 CTE
+  private final Map<CommonTableExpression, Integer> cteReferences = new LinkedHashMap<>();
+
+  // 非空表示本 CTE 被物化，引用处生成 CteScan
+  private CteDefinition definition;
 
   public CommonTableExpression(SelectStatement statement, String name) {
     this(statement, name, Collections.emptyList());
@@ -65,6 +77,35 @@ public class CommonTableExpression {
 
   public void setRoot(Operator root) {
     this.root = root;
+  }
+
+  /**
+   * 记录一次对本 CTE 的引用
+   *
+   * @param owner 引用所在的 CTE，为 null 表示引用位于主查询
+   */
+  public void addReference(CommonTableExpression owner) {
+    if (owner == null) {
+      mainQueryReferences++;
+    } else {
+      cteReferences.merge(owner, 1, Integer::sum);
+    }
+  }
+
+  public int getMainQueryReferences() {
+    return mainQueryReferences;
+  }
+
+  public Map<CommonTableExpression, Integer> getCteReferences() {
+    return Collections.unmodifiableMap(cteReferences);
+  }
+
+  public CteDefinition getDefinition() {
+    return definition;
+  }
+
+  public void setDefinition(CteDefinition definition) {
+    this.definition = definition;
   }
 
   public List<Pair<String, String>> getAliasList() {

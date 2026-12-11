@@ -35,9 +35,16 @@ public interface PhysicalTask extends Measurable {
 
   void setResult(TaskExecuteResult result);
 
+  /** 只有一个下游时返回它，没有下游时返回 null，有多个下游时抛出 IllegalStateException */
   PhysicalTask getFollowerTask();
 
+  /** 清空已有的下游，再设置为 task；task 为 null 时只清空 */
   void setFollowerTask(PhysicalTask task);
+
+  /** 有多个下游时，所有下游都必须是 SharedResultConsumer */
+  void addFollowerTask(PhysicalTask task);
+
+  List<PhysicalTask> getFollowerTasks();
 
   String getInfo();
 }

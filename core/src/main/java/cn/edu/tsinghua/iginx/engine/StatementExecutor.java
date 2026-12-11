@@ -31,12 +31,15 @@ import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.logical.constraint.ConstraintChecker;
 import cn.edu.tsinghua.iginx.engine.logical.constraint.ConstraintCheckerManager;
 import cn.edu.tsinghua.iginx.engine.logical.generator.*;
+import cn.edu.tsinghua.iginx.engine.logical.utils.OperatorUtils;
 import cn.edu.tsinghua.iginx.engine.physical.PhysicalEngine;
 import cn.edu.tsinghua.iginx.engine.physical.PhysicalEngineImpl;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.EmptyRowStream;
+import cn.edu.tsinghua.iginx.engine.physical.task.CteScanTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.PhysicalTask;
+import cn.edu.tsinghua.iginx.engine.physical.task.utils.TaskUtils;
 import cn.edu.tsinghua.iginx.engine.physical.task.visitor.TaskInfoVisitor;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.engine.shared.Result;
@@ -52,6 +55,7 @@ import cn.edu.tsinghua.iginx.engine.shared.file.read.ImportFile;
 import cn.edu.tsinghua.iginx.engine.shared.file.write.ExportByteStream;
 import cn.edu.tsinghua.iginx.engine.shared.file.write.ExportCsv;
 import cn.edu.tsinghua.iginx.engine.shared.file.write.ExportFile;
+import cn.edu.tsinghua.iginx.engine.shared.operator.CteDefinition;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
 import cn.edu.tsinghua.iginx.engine.shared.operator.visitor.OperatorInfoVisitor;
 import cn.edu.tsinghua.iginx.engine.shared.processor.*;
@@ -86,6 +90,8 @@ import org.slf4j.LoggerFactory;
 public class StatementExecutor {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(StatementExecutor.class);
+
+  private static final String CTE_PRODUCER_TITLE = "CteProducer: ";
 
   private static final Config config = ConfigDescriptor.getInstance().getConfig();
 
@@ -380,6 +386,10 @@ public class StatementExecutor {
 
     OperatorInfoVisitor visitor = new OperatorInfoVisitor();
     root.accept(visitor);
+    for (CteDefinition definition : OperatorUtils.findCteDefinitions(root)) {
+      visitor.addTitle(CTE_PRODUCER_TITLE + definition.getDisplayName());
+      definition.getRoot().accept(visitor);
+    }
     formatTree(ctx, header, visitor.getCache(), visitor.getMaxLen());
   }
 
@@ -398,6 +408,11 @@ public class StatementExecutor {
 
     TaskInfoVisitor visitor = new TaskInfoVisitor();
     root.accept(visitor);
+    for (CteScanTask cteScanTask : TaskUtils.findCteScanTasks(root)) {
+      visitor.addTitle(
+          CTE_PRODUCER_TITLE + cteScanTask.getCteScan().getDefinition().getDisplayName());
+      cteScanTask.getParentTask().accept(visitor);
+    }
     formatTree(ctx, header, visitor.getCache(), visitor.getMaxLen());
   }
 

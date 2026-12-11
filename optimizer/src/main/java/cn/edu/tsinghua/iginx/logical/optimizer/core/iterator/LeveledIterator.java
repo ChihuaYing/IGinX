@@ -65,7 +65,7 @@ public class LeveledIterator implements TreeIterator {
       Source sourceB = binaryOp.getSourceB();
       queue.offer(((OperatorSource) sourceA).getOperator());
       queue.offer(((OperatorSource) sourceB).getOperator());
-    } else {
+    } else if (OperatorType.isMultipleOperator(type)) {
       MultipleOperator multipleOp = (MultipleOperator) op;
       for (Source source : multipleOp.getSources()) {
         queue.offer(((OperatorSource) source).getOperator());

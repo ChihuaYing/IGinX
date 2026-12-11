@@ -23,6 +23,7 @@ import cn.edu.tsinghua.iginx.auth.SessionManager;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.physical.exception.NonExecutablePhysicalTaskException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.exception.SessionCancelledException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.TooManyPhysicalTasksException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.UnconnectedStorageException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.UnexpectedOperatorException;
@@ -40,8 +41,10 @@ import cn.edu.tsinghua.iginx.engine.physical.storage.execute.stream.ShowColumnsR
 import cn.edu.tsinghua.iginx.engine.physical.storage.queue.StoragePhysicalTaskQueue;
 import cn.edu.tsinghua.iginx.engine.physical.task.GlobalPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.MemoryPhysicalTask;
+import cn.edu.tsinghua.iginx.engine.physical.task.PhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.StoragePhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.TaskExecuteResult;
+import cn.edu.tsinghua.iginx.engine.physical.task.utils.TaskUtils;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
 import cn.edu.tsinghua.iginx.metadata.DefaultMetaManager;
@@ -148,6 +151,7 @@ public class StoragePhysicalTaskExecutor {
         List<Operator> operators = task.getOperators();
         if (operators.isEmpty()) {
           task.setResult(new TaskExecuteResult(new NonExecutablePhysicalTaskException()));
+          executeParentTaskIfNeed(task);
           continue;
         }
         Operator op = operators.get(0);
@@ -230,16 +234,20 @@ public class StoragePhysicalTaskExecutor {
             break;
           default:
             task.setResult(new TaskExecuteResult(new UnsupportedPhysicalTaskException()));
+            executeParentTaskIfNeed(task);
             continue;
         }
 
         if (p.v.getQueue().size() > maxCachedPhysicalTaskPerStorage) {
           task.setResult(new TaskExecuteResult(new TooManyPhysicalTasksException(storageId)));
+          executeParentTaskIfNeed(task);
           continue;
         }
 
         if (isCancelled(task.getSessionId())) {
           LOGGER.warn("StoragePhysicalTask[sessionId={}] is cancelled.", task.getSessionId());
+          task.setResult(new TaskExecuteResult(new SessionCancelledException(task.getSessionId())));
+          executeParentTaskIfNeed(task);
           continue;
         }
 
@@ -333,26 +341,25 @@ public class StoragePhysicalTaskExecutor {
     }
   }
 
-  private MemoryPhysicalTask executeParentTaskIfNeed(StoragePhysicalTask task) {
-    if (task.getFollowerTask() != null && task.isSync()) { // 只有同步任务才会影响后续任务的执行
-      MemoryPhysicalTask followerTask = (MemoryPhysicalTask) task.getFollowerTask();
-      boolean isFollowerTaskReady = followerTask.notifyParentReady();
-      if (isFollowerTaskReady) {
-        memoryTaskExecutor.addMemoryTask(followerTask);
-      }
-      return followerTask;
+  private void executeParentTaskIfNeed(StoragePhysicalTask task) {
+    if (task.isSync()) { // 只有同步任务才会影响后续任务的执行
+      TaskUtils.notifyFollowerTasks(task).forEach(memoryTaskExecutor::addMemoryTask);
     }
-    return null;
   }
 
   private void failToExecuteInsertOrDelete(
       StoragePhysicalTask task, List<StorageUnitMeta> replicas) {
-    MemoryPhysicalTask followerTask = executeParentTaskIfNeed(task);
-    for (StorageUnitMeta replica : replicas) {
-      if (replica.getId().equals(task.getStorageUnit())) {
-        continue;
+    executeParentTaskIfNeed(task);
+    if (!task.isSync()) {
+      return;
+    }
+    for (PhysicalTask followerTask : task.getFollowerTasks()) {
+      for (StorageUnitMeta replica : replicas) {
+        if (replica.getId().equals(task.getStorageUnit())) {
+          continue;
+        }
+        ((MemoryPhysicalTask) followerTask).notifyParentReady();
       }
-      followerTask.notifyParentReady();
     }
   }
 
@@ -399,17 +406,12 @@ public class StoragePhysicalTaskExecutor {
           result = executeShowColumns((ShowColumns) task.getOperator());
         } catch (PhysicalException e) {
           LOGGER.error("unexpected exception during execute show columns", e);
+          result = new TaskExecuteResult(e);
         }
         long span = System.currentTimeMillis() - startTime;
         task.setSpan(span);
         task.setResult(result);
-        if (task.getFollowerTask() != null) {
-          MemoryPhysicalTask followerTask = (MemoryPhysicalTask) task.getFollowerTask();
-          boolean isFollowerTaskReady = followerTask.notifyParentReady();
-          if (isFollowerTaskReady) {
-            memoryTaskExecutor.addMemoryTask(followerTask);
-          }
-        }
+        TaskUtils.notifyFollowerTasks(task).forEach(memoryTaskExecutor::addMemoryTask);
         return result;
       default:
         return new TaskExecuteResult(

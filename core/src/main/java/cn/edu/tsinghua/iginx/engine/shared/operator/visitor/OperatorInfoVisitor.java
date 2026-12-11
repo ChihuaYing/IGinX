@@ -43,6 +43,12 @@ public class OperatorInfoVisitor implements OperatorVisitor {
     return maxLen;
   }
 
+  /** 在后续算子树之前插入一行标题，用于分隔物化 CTE 的生产者子树 */
+  public void addTitle(String title) {
+    maxLen = Math.max(maxLen, title.length());
+    cache.add(new Object[] {title, new byte[0], new byte[0]});
+  }
+
   @Override
   public void enter() {
     depth++;
