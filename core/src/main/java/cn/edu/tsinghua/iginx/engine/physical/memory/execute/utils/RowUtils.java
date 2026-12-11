@@ -1330,7 +1330,7 @@ public class RowUtils {
     // 重置table的迭代器，以便下次使用
     table.reset();
     if (rows.isEmpty()) {
-      return Table.EMPTY_TABLE;
+      return Table.emptyTable();
     }
     Header header = rows.get(0).getHeader();
     return new Table(header, rows);
@@ -1372,7 +1372,7 @@ public class RowUtils {
     }
 
     if (tableList.isEmpty()) {
-      return Table.EMPTY_TABLE;
+      return Table.emptyTable();
     }
 
     // 如果是First/Last，用PathUnion合并表格；如果是GroupBy,用Join Ordinal合并表格

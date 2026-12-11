@@ -21,7 +21,6 @@ package cn.edu.tsinghua.iginx.physical.optimizer.naive;
 
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.logical.utils.OperatorUtils;
-import cn.edu.tsinghua.iginx.engine.physical.memory.MemoryPhysicalTaskDispatcher;
 import cn.edu.tsinghua.iginx.engine.physical.optimizer.PhysicalOptimizer;
 import cn.edu.tsinghua.iginx.engine.physical.optimizer.ReplicaDispatcher;
 import cn.edu.tsinghua.iginx.engine.physical.task.*;
@@ -125,13 +124,12 @@ public class NaivePhysicalOptimizer implements PhysicalOptimizer {
         }
         operators.add(operator);
         PhysicalTask task = new UnaryMemoryPhysicalTask(operators, sourceTask, context);
-        sourceTask.setFollowerTask(task);
+        sourceTask.addFollowerTask(task);
         return task;
       case Constant:
         operators.add(operator);
-        UnaryMemoryPhysicalTask ret = new UnaryMemoryPhysicalTask(operators, null, context);
-        MemoryPhysicalTaskDispatcher.getInstance().addMemoryTask(ret);
-        return ret;
+        // 与存储任务一样，由 TaskUtils.getBottomTasks 收集，在整个物理计划建好后再提交
+        return new UnaryMemoryPhysicalTask(operators, null, context);
       default:
         throw new IllegalArgumentException("Unsupported operator type: " + source.getType());
     }
@@ -145,8 +143,8 @@ public class NaivePhysicalOptimizer implements PhysicalOptimizer {
     List<Operator> operators = new ArrayList<>();
     operators.add(operator);
     PhysicalTask task = new BinaryMemoryPhysicalTask(operators, sourceTaskA, sourceTaskB, context);
-    sourceTaskA.setFollowerTask(task);
-    sourceTaskB.setFollowerTask(task);
+    sourceTaskA.addFollowerTask(task);
+    sourceTaskB.addFollowerTask(task);
     return task;
   }
 
@@ -167,14 +165,14 @@ public class NaivePhysicalOptimizer implements PhysicalOptimizer {
           new FoldedMemoryPhysicalTask(
               operators, foldedOperator.getIncompleteRoot(), parentTasks, context);
       for (PhysicalTask parentTask : parentTasks) {
-        parentTask.setFollowerTask(foldedTask);
+        parentTask.addFollowerTask(foldedTask);
       }
       task = new CompletedFoldedPhysicalTask(foldedTask, context);
-      foldedTask.setFollowerTask(task);
+      foldedTask.addFollowerTask(task);
     } else {
       task = new MultipleMemoryPhysicalTask(operators, parentTasks, context);
       for (PhysicalTask parentTask : parentTasks) {
-        parentTask.setFollowerTask(task);
+        parentTask.addFollowerTask(task);
       }
     }
     return task;

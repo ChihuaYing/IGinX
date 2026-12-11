@@ -21,11 +21,12 @@ package cn.edu.tsinghua.iginx.engine.physical.memory;
 
 import cn.edu.tsinghua.iginx.auth.SessionManager;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
-import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.exception.SessionCancelledException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.queue.MemoryPhysicalTaskQueue;
 import cn.edu.tsinghua.iginx.engine.physical.memory.queue.MemoryPhysicalTaskQueueImpl;
 import cn.edu.tsinghua.iginx.engine.physical.task.MemoryPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.TaskExecuteResult;
+import cn.edu.tsinghua.iginx.engine.physical.task.utils.TaskUtils;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.slf4j.Logger;
@@ -67,36 +68,13 @@ public class MemoryPhysicalTaskDispatcher {
               final MemoryPhysicalTask task = taskQueue.getTask();
               if (isCancelled(task.getSessionId())) {
                 LOGGER.warn("MemoryPhysicalTask[sessionId={}] is cancelled.", task.getSessionId());
+                task.setResult(
+                    new TaskExecuteResult(new SessionCancelledException(task.getSessionId())));
+                TaskUtils.notifyFollowerTasks(task).forEach(this::addMemoryTask);
                 continue;
               }
               taskExecuteThreadPool.submit(
-                  () -> {
-                    MemoryPhysicalTask currentTask = task;
-                    while (currentTask != null) {
-                      TaskExecuteResult result;
-                      long startTime = System.currentTimeMillis();
-                      try {
-                        result = currentTask.execute();
-                      } catch (Exception e) {
-                        LOGGER.error("execute memory task failure: ", e);
-                        result = new TaskExecuteResult(new PhysicalException(e));
-                      }
-                      long span = System.currentTimeMillis() - startTime;
-                      currentTask.setSpan(span);
-                      currentTask.setResult(result);
-                      if (currentTask.getFollowerTask() != null) { // 链式执行可以被执行的任务
-                        MemoryPhysicalTask followerTask =
-                            (MemoryPhysicalTask) currentTask.getFollowerTask();
-                        if (followerTask.notifyParentReady()) {
-                          currentTask = followerTask;
-                        } else {
-                          currentTask = null;
-                        }
-                      } else {
-                        currentTask = null;
-                      }
-                    }
-                  });
+                  () -> TaskUtils.executeMemoryTaskChain(task, this::addMemoryTask));
             }
           } catch (Exception e) {
             LOGGER.error(

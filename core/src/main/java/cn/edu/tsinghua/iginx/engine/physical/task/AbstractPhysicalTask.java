@@ -21,7 +21,10 @@ package cn.edu.tsinghua.iginx.engine.physical.task;
 
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -37,7 +40,7 @@ public abstract class AbstractPhysicalTask implements PhysicalTask {
 
   private final List<Operator> operators;
   private final CountDownLatch resultLatch = new CountDownLatch(1);
-  private PhysicalTask followerTask;
+  private final List<PhysicalTask> followerTasks = new ArrayList<>();
   private TaskExecuteResult result;
 
   private int affectRows = 0;
@@ -70,12 +73,39 @@ public abstract class AbstractPhysicalTask implements PhysicalTask {
 
   @Override
   public PhysicalTask getFollowerTask() {
-    return followerTask;
+    if (followerTasks.isEmpty()) {
+      return null;
+    }
+    if (followerTasks.size() > 1) {
+      throw new IllegalStateException(
+          "task has " + followerTasks.size() + " follower tasks, use getFollowerTasks instead");
+    }
+    return followerTasks.get(0);
   }
 
   @Override
   public void setFollowerTask(PhysicalTask task) {
-    this.followerTask = task;
+    followerTasks.clear();
+    if (task != null) {
+      followerTasks.add(task);
+    }
+  }
+
+  @Override
+  public void addFollowerTask(PhysicalTask task) {
+    Objects.requireNonNull(task, "follower task should not be null");
+    followerTasks.add(task);
+    if (followerTasks.size() > 1
+        && !followerTasks.stream().allMatch(t -> t instanceof SharedResultConsumer)) {
+      followerTasks.remove(followerTasks.size() - 1);
+      throw new IllegalStateException(
+          "a task with multiple follower tasks can only be consumed through SharedResult");
+    }
+  }
+
+  @Override
+  public List<PhysicalTask> getFollowerTasks() {
+    return Collections.unmodifiableList(followerTasks);
   }
 
   @Override
@@ -91,8 +121,8 @@ public abstract class AbstractPhysicalTask implements PhysicalTask {
   @Override
   public void setResult(TaskExecuteResult result) {
     this.result = result;
+    this.affectRows = result == null ? 0 : result.getAffectRows();
     this.resultLatch.countDown();
-    this.affectRows = result.getAffectRows();
   }
 
   @Override

@@ -28,11 +28,6 @@ import java.util.List;
 
 public class Table implements RowStream {
 
-  public static final Table EMPTY_TABLE = new Table(Header.EMPTY_HEADER, Collections.emptyList());
-
-  public static final Table EMPTY_TABLE_WITH_KEY =
-      new Table(Header.EMPTY_HEADER_WITH_KEY, Collections.emptyList());
-
   private final Header header;
 
   private final List<Row> rows;
@@ -96,8 +91,17 @@ public class Table implements RowStream {
     return rows.size();
   }
 
+  /** 每次返回新的实例：Table 带有游标和 context，不能在多个查询之间共享 */
+  public static Table emptyTable() {
+    return new Table(Header.EMPTY_HEADER, Collections.emptyList());
+  }
+
+  public static Table emptyTableWithKey() {
+    return new Table(Header.EMPTY_HEADER_WITH_KEY, Collections.emptyList());
+  }
+
   public Table getEmptyTable() {
-    return header.hasKey() ? EMPTY_TABLE_WITH_KEY : EMPTY_TABLE;
+    return header.hasKey() ? emptyTableWithKey() : emptyTable();
   }
 
   @Override

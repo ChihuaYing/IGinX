@@ -64,7 +64,7 @@ public class PyUDSF extends PyUDF implements UDSF {
     }
     List<List<Object>> data = DataUtils.dataFromTable(table, params.getPaths());
     if (data == null) {
-      return Table.EMPTY_TABLE;
+      return Table.emptyTable();
     }
 
     List<Object> args = params.getArgs();
@@ -73,7 +73,7 @@ public class PyUDSF extends PyUDF implements UDSF {
     List<List<Object>> res = invokePyUDF(data, args, kvargs);
 
     if (res == null || res.size() < 3) {
-      return Table.EMPTY_TABLE;
+      return Table.emptyTable();
     }
 
     // [["key", col1, col2 ....],

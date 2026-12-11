@@ -28,6 +28,7 @@ import static org.junit.Assert.fail;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.naive.NaiveOperatorMemoryExecutor;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
@@ -73,6 +74,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import org.junit.Assume;
 import org.junit.Test;
 
 public abstract class AbstractOperatorMemoryExecutorTest {
@@ -2377,5 +2379,155 @@ public abstract class AbstractOperatorMemoryExecutorTest {
     assertEquals(sum * 1.0 / cnt, (double) targetRow.getValue(0), 0.01);
 
     assertFalse(stream.hasNext());
+  }
+
+  /** 模拟 SharedResult 返回的视图：行列表只读，任何原地修改都会抛异常 */
+  private static Table sharedView(Table table) {
+    return new Table(
+        table.getHeader(), Collections.unmodifiableList(new ArrayList<>(table.getRows())));
+  }
+
+  private static List<String> collectValues(RowStream stream, String... columns)
+      throws PhysicalException {
+    Header header = stream.getHeader();
+    List<String> result = new ArrayList<>();
+    while (stream.hasNext()) {
+      Row row = stream.next();
+      List<Object> values = new ArrayList<>();
+      for (String column : columns) {
+        values.add(row.getValue(header.indexOf(column)));
+      }
+      result.add(values.toString());
+    }
+    Collections.sort(result);
+    return result;
+  }
+
+  @Test
+  public void testSortDoesNotModifyInput() throws PhysicalException {
+    Table origin = generateTableForUnaryOperator(true);
+    Table input = sharedView(origin);
+    Sort sort =
+        new Sort(
+            EmptySource.EMPTY_SOURCE,
+            Collections.singletonList(new KeyExpression(SQLConstant.KEY)),
+            Collections.singletonList(Sort.SortType.DESC));
+    RowStream stream = getExecutor().executeUnaryOperator(sort, input, null);
+
+    int index = origin.getRowSize();
+    while (stream.hasNext()) {
+      index--;
+      assertEquals(origin.getRow(index), stream.next());
+    }
+    assertEquals(0, index);
+    for (int i = 0; i < origin.getRowSize(); i++) {
+      assertEquals(origin.getRow(i), input.getRow(i));
+    }
+  }
+
+  @Test
+  public void testUnionAllDoesNotModifyInput() throws PhysicalException {
+    List<Field> fieldsA = Collections.singletonList(new Field("a.a", DataType.INTEGER));
+    List<Field> fieldsB = Collections.singletonList(new Field("b.a", DataType.INTEGER));
+    Table tableA =
+        sharedView(
+            generateTableFromValues(
+                false, fieldsA, Arrays.asList(Collections.singletonList(1), Arrays.asList(2))));
+    Table tableB =
+        sharedView(
+            generateTableFromValues(false, fieldsB, Collections.singletonList(Arrays.asList(3))));
+    Union union =
+        new Union(
+            EmptySource.EMPTY_SOURCE,
+            EmptySource.EMPTY_SOURCE,
+            Collections.singletonList("a.a"),
+            Collections.singletonList("b.a"),
+            false);
+
+    RowStream stream = getExecutor().executeBinaryOperator(union, tableA, tableB, null);
+    assertEquals(Arrays.asList("[1]", "[2]", "[3]"), collectValues(stream, "a.a"));
+    assertEquals(2, tableA.getRowSize());
+    assertEquals(1, tableB.getRowSize());
+  }
+
+  @Test
+  public void testSortedMergeJoinWithDescendingSharedInput() throws PhysicalException {
+    // 流式实现的 SortedMerge join 要求输入升序（见 SortedMergeInnerJoinLazyStream），不支持降序输入
+    Assume.assumeTrue(getExecutor() instanceof NaiveOperatorMemoryExecutor);
+    List<Field> fieldsA =
+        Arrays.asList(new Field("a.a", DataType.INTEGER), new Field("a.b", DataType.INTEGER));
+    List<Field> fieldsB =
+        Arrays.asList(new Field("b.a", DataType.INTEGER), new Field("b.c", DataType.INTEGER));
+
+    {
+      // inner
+      Table originA =
+          generateTableFromValues(
+              false,
+              fieldsA,
+              Arrays.asList(Arrays.asList(3, 30), Arrays.asList(2, 20), Arrays.asList(1, 10)));
+      Table originB =
+          generateTableFromValues(
+              false,
+              fieldsB,
+              Arrays.asList(Arrays.asList(3, 300), Arrays.asList(2, 200), Arrays.asList(1, 100)));
+      Table tableA = sharedView(originA);
+      Table tableB = sharedView(originB);
+      InnerJoin innerJoin =
+          new InnerJoin(
+              EmptySource.EMPTY_SOURCE,
+              EmptySource.EMPTY_SOURCE,
+              "a",
+              "b",
+              new PathFilter("a.a", Op.E, "b.a"),
+              Collections.emptyList(),
+              false,
+              JoinAlgType.SortedMergeJoin);
+
+      RowStream stream = getExecutor().executeBinaryOperator(innerJoin, tableA, tableB, null);
+      assertEquals(
+          Arrays.asList("[1, 10, 1, 100]", "[2, 20, 2, 200]", "[3, 30, 3, 300]"),
+          collectValues(stream, "a.a", "a.b", "b.a", "b.c"));
+      for (int i = 0; i < 3; i++) {
+        assertEquals(originA.getRow(i), tableA.getRow(i));
+        assertEquals(originB.getRow(i), tableB.getRow(i));
+      }
+    }
+
+    {
+      // left outer
+      Table originA =
+          generateTableFromValues(
+              false,
+              fieldsA,
+              Arrays.asList(Arrays.asList(4, 40), Arrays.asList(3, 30), Arrays.asList(1, 10)));
+      Table originB =
+          generateTableFromValues(
+              false,
+              fieldsB,
+              Arrays.asList(Arrays.asList(3, 300), Arrays.asList(2, 200), Arrays.asList(1, 100)));
+      Table tableA = sharedView(originA);
+      Table tableB = sharedView(originB);
+      OuterJoin outerJoin =
+          new OuterJoin(
+              EmptySource.EMPTY_SOURCE,
+              EmptySource.EMPTY_SOURCE,
+              "a",
+              "b",
+              OuterJoinType.LEFT,
+              new PathFilter("a.a", Op.E, "b.a"),
+              Collections.emptyList(),
+              false,
+              JoinAlgType.SortedMergeJoin);
+
+      RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
+      assertEquals(
+          Arrays.asList("[1, 10, 1, 100]", "[3, 30, 3, 300]", "[4, 40, null, null]"),
+          collectValues(stream, "a.a", "a.b", "b.a", "b.c"));
+      for (int i = 0; i < 3; i++) {
+        assertEquals(originA.getRow(i), tableA.getRow(i));
+        assertEquals(originB.getRow(i), tableB.getRow(i));
+      }
+    }
   }
 }

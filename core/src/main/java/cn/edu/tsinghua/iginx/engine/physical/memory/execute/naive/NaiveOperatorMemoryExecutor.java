@@ -248,8 +248,9 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     }
 
     List<Boolean> ascendingList = sort.getAscendingList();
-    RowUtils.sortRows(table.getRows(), ascendingList, sort.getSortByCols());
-    return table;
+    List<Row> rows = new ArrayList<>(table.getRows());
+    RowUtils.sortRows(rows, ascendingList, sort.getSortByCols());
+    return new Table(table.getHeader(), rows);
   }
 
   private RowStream executeLimit(Limit limit, Table table) {
@@ -273,7 +274,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
           "downsample operator is not support for row stream without key.");
     }
     if (downsample.notSetInterval() && table.getRowSize() <= 0) {
-      return Table.EMPTY_TABLE_WITH_KEY;
+      return Table.emptyTableWithKey();
     }
 
     long precision = downsample.getPrecision();
@@ -328,7 +329,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
         }
       }
       if (transformedRawRows.isEmpty()) {
-        return Table.EMPTY_TABLE_WITH_KEY;
+        return Table.emptyTableWithKey();
       }
 
       // 只让第一张表保留 window_start, window_end 列，这样按key join后无需删除重复列
@@ -403,7 +404,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     }
 
     if (rows.isEmpty()) {
-      return Table.EMPTY_TABLE;
+      return Table.emptyTable();
     }
 
     Row combinedRow = combineMultipleColumns(rows);
@@ -486,7 +487,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
     List<Row> rows = RowUtils.cacheGroupByResult(groupBy, table);
     if (rows.isEmpty()) {
-      return Table.EMPTY_TABLE;
+      return Table.emptyTable();
     }
     Header header = rows.get(0).getHeader();
     return new Table(header, rows);
@@ -1044,12 +1045,10 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       isAscendingSorted = flagA == 1 || flagB == 1;
     }
     if (!isAscendingSorted) {
-      for (int index = 0; index < rowsA.size(); index++) {
-        rowsA.set(index, tableA.getRow(rowsA.size() - index - 1));
-      }
-      for (int index = 0; index < rowsB.size(); index++) {
-        rowsB.set(index, tableB.getRow(rowsB.size() - index - 1));
-      }
+      rowsA = new ArrayList<>(rowsA);
+      Collections.reverse(rowsA);
+      rowsB = new ArrayList<>(rowsB);
+      Collections.reverse(rowsB);
     }
 
     Header newHeader;
@@ -1597,12 +1596,10 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       isAscendingSorted = flagA == 1 || flagB == 1;
     }
     if (!isAscendingSorted) {
-      for (int index = 0; index < rowsA.size(); index++) {
-        rowsA.set(index, tableA.getRow(rowsA.size() - index - 1));
-      }
-      for (int index = 0; index < rowsB.size(); index++) {
-        rowsB.set(index, tableB.getRow(rowsB.size() - index - 1));
-      }
+      rowsA = new ArrayList<>(rowsA);
+      Collections.reverse(rowsA);
+      rowsB = new ArrayList<>(rowsB);
+      Collections.reverse(rowsB);
     }
 
     Bitmap bitmapA = new Bitmap(rowsA.size());
@@ -2281,7 +2278,8 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
   private RowStream executeUnionAll(Table tableA, Table tableB) {
     boolean hasKey = tableA.getHeader().hasKey();
     Header targetHeader = tableA.getHeader();
-    List<Row> targetRows = tableA.getRows();
+    List<Row> targetRows = new ArrayList<>(tableA.getRowSize() + tableB.getRowSize());
+    targetRows.addAll(tableA.getRows());
     for (Row rowB : tableB.getRows()) {
       if (hasKey) {
         targetRows.add(new Row(targetHeader, rowB.getKey(), rowB.getValues()));
