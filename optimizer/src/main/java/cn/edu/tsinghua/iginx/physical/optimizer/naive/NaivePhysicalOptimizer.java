@@ -21,6 +21,7 @@ package cn.edu.tsinghua.iginx.physical.optimizer.naive;
 
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.logical.utils.OperatorUtils;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.SharedResult;
 import cn.edu.tsinghua.iginx.engine.physical.optimizer.PhysicalOptimizer;
 import cn.edu.tsinghua.iginx.engine.physical.optimizer.ReplicaDispatcher;
 import cn.edu.tsinghua.iginx.engine.physical.task.*;
@@ -34,7 +35,9 @@ import cn.edu.tsinghua.iginx.engine.shared.source.SourceType;
 import cn.edu.tsinghua.iginx.physical.optimizer.rule.Rule;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 
 public class NaivePhysicalOptimizer implements PhysicalOptimizer {
 
@@ -47,7 +50,7 @@ public class NaivePhysicalOptimizer implements PhysicalOptimizer {
     if (root == null) {
       return null;
     }
-    return constructTask(root, context);
+    return constructTask(root, context, new IdentityHashMap<>());
   }
 
   @Override
@@ -62,21 +65,40 @@ public class NaivePhysicalOptimizer implements PhysicalOptimizer {
 
   public void setRules(Collection<Rule> rules) {}
 
-  private PhysicalTask constructTask(Operator operator, RequestContext context) {
+  /** @param cteResults 本次构建中已生成的物化 CTE 生产者及其共享结果，保证每个 CTE 只生成一个生产者任务 */
+  private PhysicalTask constructTask(
+      Operator operator, RequestContext context, Map<CteDefinition, SharedResult> cteResults) {
     if (OperatorType.isUnaryOperator(operator.getType())) {
-      return constructUnaryTask((UnaryOperator) operator, context);
+      return constructUnaryTask((UnaryOperator) operator, context, cteResults);
     } else if (OperatorType.isBinaryOperator(operator.getType())) {
-      return constructBinaryTask((BinaryOperator) operator, context);
+      return constructBinaryTask((BinaryOperator) operator, context, cteResults);
     } else if (operator.getType().equals(OperatorType.ShowColumns)) {
       return new GlobalPhysicalTask(operator, context);
+    } else if (operator.getType().equals(OperatorType.CteScan)) {
+      return constructCteScanTask((CteScan) operator, context, cteResults);
     } else if (OperatorType.isMultipleOperator(operator.getType())) {
-      return constructMultipleTask((MultipleOperator) operator, context);
+      return constructMultipleTask((MultipleOperator) operator, context, cteResults);
     } else {
       throw new IllegalArgumentException("Unexpected operator type: " + operator.getType());
     }
   }
 
-  private PhysicalTask constructUnaryTask(UnaryOperator operator, RequestContext context) {
+  private PhysicalTask constructCteScanTask(
+      CteScan cteScan, RequestContext context, Map<CteDefinition, SharedResult> cteResults) {
+    CteDefinition definition = cteScan.getDefinition();
+    SharedResult sharedResult = cteResults.get(definition);
+    if (sharedResult == null) {
+      PhysicalTask producer = constructTask(definition.getRoot(), context, cteResults);
+      sharedResult = new SharedResult(producer);
+      cteResults.put(definition, sharedResult);
+    }
+    PhysicalTask task = new CteScanTask(cteScan, sharedResult, context);
+    sharedResult.getProducer().addFollowerTask(task);
+    return task;
+  }
+
+  private PhysicalTask constructUnaryTask(
+      UnaryOperator operator, RequestContext context, Map<CteDefinition, SharedResult> cteResults) {
     List<Operator> operators = new ArrayList<>();
     Source source = operator.getSource();
     switch (source.getType()) {
@@ -90,7 +112,7 @@ public class NaivePhysicalOptimizer implements PhysicalOptimizer {
       case Operator: // 构建内存中的计划
         OperatorSource operatorSource = (OperatorSource) source;
         Operator sourceOperator = operatorSource.getOperator();
-        PhysicalTask sourceTask = constructTask(operatorSource.getOperator(), context);
+        PhysicalTask sourceTask = constructTask(operatorSource.getOperator(), context, cteResults);
         // push down Select operator
         if (ConfigDescriptor.getInstance().getConfig().isEnablePushDown()
             && sourceTask instanceof StoragePhysicalTask) {
@@ -135,11 +157,14 @@ public class NaivePhysicalOptimizer implements PhysicalOptimizer {
     }
   }
 
-  private PhysicalTask constructBinaryTask(BinaryOperator operator, RequestContext context) {
+  private PhysicalTask constructBinaryTask(
+      BinaryOperator operator,
+      RequestContext context,
+      Map<CteDefinition, SharedResult> cteResults) {
     OperatorSource sourceA = (OperatorSource) operator.getSourceA();
     OperatorSource sourceB = (OperatorSource) operator.getSourceB();
-    PhysicalTask sourceTaskA = constructTask(sourceA.getOperator(), context);
-    PhysicalTask sourceTaskB = constructTask(sourceB.getOperator(), context);
+    PhysicalTask sourceTaskA = constructTask(sourceA.getOperator(), context, cteResults);
+    PhysicalTask sourceTaskB = constructTask(sourceB.getOperator(), context, cteResults);
     List<Operator> operators = new ArrayList<>();
     operators.add(operator);
     PhysicalTask task = new BinaryMemoryPhysicalTask(operators, sourceTaskA, sourceTaskB, context);
@@ -148,11 +173,14 @@ public class NaivePhysicalOptimizer implements PhysicalOptimizer {
     return task;
   }
 
-  private PhysicalTask constructMultipleTask(MultipleOperator operator, RequestContext context) {
+  private PhysicalTask constructMultipleTask(
+      MultipleOperator operator,
+      RequestContext context,
+      Map<CteDefinition, SharedResult> cteResults) {
     List<PhysicalTask> parentTasks = new ArrayList<>();
     for (Source source : operator.getSources()) {
       OperatorSource operatorSource = (OperatorSource) source;
-      PhysicalTask parentTask = constructTask(operatorSource.getOperator(), context);
+      PhysicalTask parentTask = constructTask(operatorSource.getOperator(), context, cteResults);
       parentTasks.add(parentTask);
     }
     List<Operator> operators = new ArrayList<>();

@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iginx.engine.logical.utils;
 
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils.*;
+import static cn.edu.tsinghua.iginx.engine.shared.Constants.ALL_PATH_SUFFIX;
 import static cn.edu.tsinghua.iginx.engine.shared.Constants.KEY;
 import static cn.edu.tsinghua.iginx.engine.shared.function.system.ArithmeticExpr.ARITHMETIC_EXPR;
 import static cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType.isBinaryOperator;
@@ -48,9 +49,16 @@ import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import cn.edu.tsinghua.iginx.engine.shared.source.SourceType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 public class OperatorUtils {
@@ -88,6 +96,9 @@ public class OperatorUtils {
     } else if (operator.getType() == OperatorType.Reorder) {
       Reorder reorder = (Reorder) operator;
       pathList.addAll(reorder.getPatterns());
+      return pathList.stream().distinct().collect(Collectors.toList());
+    } else if (operator.getType() == OperatorType.CteScan) {
+      pathList.addAll(((CteScan) operator).getPatterns());
       return pathList.stream().distinct().collect(Collectors.toList());
     } else if (OperatorType.isHasFunction(operator.getType())) {
       pathList.addAll(FunctionUtils.getFunctionsFullPath(operator));
@@ -539,9 +550,15 @@ public class OperatorUtils {
         return false;
       }
     }
+    if (root.getType() == OperatorType.CteScan || OperatorType.isGlobalOperator(root.getType())) {
+      return false;
+    }
     if (isUnaryOperator(root.getType())) {
-      UnaryOperator unaryOperator = (UnaryOperator) root;
-      return hasPaths(((OperatorSource) unaryOperator.getSource()).getOperator(), paths);
+      Source source = ((UnaryOperator) root).getSource();
+      if (!(source instanceof OperatorSource)) {
+        return false;
+      }
+      return hasPaths(((OperatorSource) source).getOperator(), paths);
     } else if (isBinaryOperator(root.getType())) {
       BinaryOperator binaryOperator = (BinaryOperator) root;
       Operator operatorA = ((OperatorSource) binaryOperator.getSourceA()).getOperator();
@@ -647,6 +664,8 @@ public class OperatorUtils {
       patterns.addAll(((Project) operator).getPatterns());
     } else if (operator.getType() == OperatorType.Reorder) {
       patterns.addAll(((Reorder) operator).getPatterns());
+    } else if (operator.getType() == OperatorType.CteScan) {
+      patterns.addAll(((CteScan) operator).getPatterns());
     } else if (OperatorType.isHasFunction(operator.getType())) {
       patterns.addAll(FunctionUtils.getFunctionsFullPath(operator));
     }
@@ -789,5 +808,98 @@ public class OperatorUtils {
       return ((OperatorSource) ((UnaryOperator) operator).getSource()).getOperator();
     }
     return null;
+  }
+
+  /**
+   * 根据上层需要的列计算 CteScan 的 patterns，无法确定需要哪些列时保留 CTE 的全部列
+   *
+   * @param cteName CTE 名
+   * @param columns 列裁剪收集到的、上层需要的列，可能包含其他表的列
+   */
+  public static List<String> getCteScanPatterns(String cteName, Collection<String> columns) {
+    String fullPattern = cteName + ALL_PATH_SUFFIX;
+    if (columns.isEmpty()
+        || columns.stream().anyMatch(column -> mayCoverCteColumns(column, fullPattern))) {
+      return Collections.singletonList(fullPattern);
+    }
+    List<String> patterns =
+        columns.stream()
+            .filter(column -> StringUtils.match(column, fullPattern))
+            .sorted()
+            .collect(Collectors.toList());
+    return patterns.isEmpty() ? Collections.singletonList(fullPattern) : patterns;
+  }
+
+  /** 通配符覆盖整个 CTE（如 *、c.*），或首段带通配符（如 *.v、*.*）、可能匹配 CTE 中的任意列 */
+  private static boolean mayCoverCteColumns(String column, String fullPattern) {
+    if (!column.contains("*")) {
+      return false;
+    }
+    int dot = column.indexOf('.');
+    String firstSegment = dot < 0 ? column : column.substring(0, dot);
+    return firstSegment.contains("*") || covers(column, fullPattern);
+  }
+
+  /** 先序遍历算子树，会进入 FoldedOperator 的 incompleteRoot，不会进入 CteScan 的生产者子树 */
+  public static void forEachOperator(Operator root, Consumer<Operator> action) {
+    action.accept(root);
+    List<Source> sources = new ArrayList<>();
+    if (isUnaryOperator(root.getType())) {
+      sources.add(((UnaryOperator) root).getSource());
+    } else if (isBinaryOperator(root.getType())) {
+      sources.add(((BinaryOperator) root).getSourceA());
+      sources.add(((BinaryOperator) root).getSourceB());
+    } else if (isMultipleOperator(root.getType())) {
+      sources.addAll(((MultipleOperator) root).getSources());
+    }
+    for (Source source : sources) {
+      if (source instanceof OperatorSource) {
+        forEachOperator(((OperatorSource) source).getOperator(), action);
+      }
+    }
+    if (root instanceof FoldedOperator) {
+      forEachOperator(((FoldedOperator) root).getIncompleteRoot(), action);
+    }
+  }
+
+  public static List<CteScan> findCteScans(Operator root) {
+    List<CteScan> cteScans = new ArrayList<>();
+    forEachOperator(
+        root,
+        operator -> {
+          if (operator.getType() == OperatorType.CteScan) {
+            cteScans.add((CteScan) operator);
+          }
+        });
+    return cteScans;
+  }
+
+  public static boolean containsOperatorType(Operator root, Set<OperatorType> types) {
+    boolean[] found = {false};
+    forEachOperator(
+        root,
+        operator -> {
+          if (types.contains(operator.getType())) {
+            found[0] = true;
+          }
+        });
+    return found[0];
+  }
+
+  /** 按声明顺序返回 root 直接或间接引用的所有物化 CTE */
+  public static List<CteDefinition> findCteDefinitions(Operator root) {
+    Set<CteDefinition> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+    Deque<Operator> pending = new ArrayDeque<>();
+    pending.push(root);
+    while (!pending.isEmpty()) {
+      for (CteScan cteScan : findCteScans(pending.pop())) {
+        if (visited.add(cteScan.getDefinition())) {
+          pending.push(cteScan.getDefinition().getRoot());
+        }
+      }
+    }
+    return visited.stream()
+        .sorted(Comparator.comparingInt(CteDefinition::getId))
+        .collect(Collectors.toList());
   }
 }

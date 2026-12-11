@@ -31,6 +31,8 @@ public enum OperatorType {
   // isGlobalOperator[20,29]
   ShowColumns(20),
   Migration,
+  // 叶子算子，读取物化 CTE 的共享结果，不属于 isGlobalOperator
+  CteScan,
 
   // BinaryOperator[30,49]
   Join(30),

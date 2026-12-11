@@ -5895,6 +5895,91 @@ public class SQLSessionIT {
   }
 
   @Test
+  public void testCteMaterialization() {
+    String insert =
+        "INSERT INTO cte_t(key, g, v, s) VALUES (1, 1, 5, \"a\"), (2, 1, 15, \"b\"), "
+            + "(3, 2, 25, \"c\"), (4, 2, 35, \"d\"), (5, 3, 45, \"e\"), (6, 3, 55, \"f\");";
+    executor.execute(insert);
+
+    List<String> statements =
+        Arrays.asList(
+            // 自连接，两侧需要的列不同
+            "WITH c(g, v, s) AS (SELECT g, v, s FROM cte_t WHERE v > 10) "
+                + "SELECT x.v, y.s FROM c AS x JOIN c AS y ON x.g = y.g ORDER BY x.v, y.s;",
+            // 未指定列名的 CTE，通配符引用
+            "WITH c AS (SELECT g, v FROM cte_t) "
+                + "SELECT * FROM c AS x JOIN c AS y ON x.cte_t.v = y.cte_t.v ORDER BY x.cte_t.v;",
+            // 主查询与 WHERE 子查询各引用一次
+            "WITH c(g, v) AS (SELECT g, v FROM cte_t WHERE v > 20) "
+                + "SELECT v FROM c WHERE v > (SELECT AVG(v) FROM c);",
+            // 集合运算两侧各引用一次
+            "WITH c(v, s) AS (SELECT v, s FROM cte_t WHERE g < 3) "
+                + "SELECT v FROM c WHERE v < 20 UNION ALL SELECT v FROM c WHERE v > 20 ORDER BY v;",
+            // 物化的 CTE 引用另一个 CTE
+            "WITH a(g, v) AS (SELECT g, v FROM cte_t), b(g, v) AS (SELECT g, v FROM a WHERE v > 10) "
+                + "SELECT x.g, x.v, y.v FROM b AS x JOIN b AS y ON x.g = y.g ORDER BY x.v, y.v;",
+            // 内联的 CTE 引用另一个 CTE 两次
+            "WITH a(g, v) AS (SELECT g, v FROM cte_t), "
+                + "b(pv, qv) AS (SELECT p.v, q.v FROM a AS p JOIN a AS q ON p.g = q.g AND p.v < q.v) "
+                + "SELECT * FROM b ORDER BY pv, qv;",
+            // 常量 CTE
+            "WITH c AS (SELECT 1 AS one) SELECT * FROM c AS x CROSS JOIN c AS y;",
+            // 带聚合、排序和 LIMIT 的 CTE
+            "WITH c(g, mv) AS (SELECT g, MAX(v) FROM cte_t GROUP BY g ORDER BY g LIMIT 2) "
+                + "SELECT x.g, y.mv FROM c AS x JOIN c AS y ON x.g = y.g ORDER BY x.g;");
+
+    try {
+      for (String statement : statements) {
+        // 以原有的内联方式作为基准
+        setCteMaterialization(false);
+        String expected = executor.execute(statement);
+        assertTrue(expected, expected.contains("Total line number"));
+        setCteMaterialization(true);
+        executor.executeAndCompare(statement, expected);
+      }
+
+      // 内联时两份 GROUP BY 子树的列名映射不一致，会丢失 y.sv；物化后只生成一份子树
+      String statement =
+          "WITH a(g, v) AS (SELECT g, v FROM cte_t), "
+              + "b(g, sv) AS (SELECT g, SUM(v) FROM a GROUP BY g) "
+              + "SELECT x.g, x.sv, y.sv FROM b AS x JOIN b AS y ON x.g = y.g ORDER BY x.g;";
+      String expected =
+          "ResultSets:\n"
+              + "+---+----+----+\n"
+              + "|x.g|x.sv|y.sv|\n"
+              + "+---+----+----+\n"
+              + "|  1|  20|  20|\n"
+              + "|  2|  60|  60|\n"
+              + "|  3| 100| 100|\n"
+              + "+---+----+----+\n"
+              + "Total line number = 3\n";
+      executor.executeAndCompare(statement, expected);
+
+      statement = "EXPLAIN LOGICAL " + statements.get(0);
+      String explain = executor.execute(statement);
+      assertTrue(explain, explain.contains("CteScan"));
+      assertTrue(explain, explain.contains("CteProducer: c#0"));
+      explain = executor.execute("EXPLAIN PHYSICAL " + statements.get(0));
+      assertTrue(explain, explain.contains("CteProducer: c#0"));
+      // 只被引用一次的 CTE 保持内联
+      explain =
+          executor.execute(
+              "EXPLAIN LOGICAL WITH c(g, v) AS (SELECT g, v FROM cte_t) SELECT v FROM c WHERE g = 1;");
+      assertFalse(explain, explain.contains("CteScan"));
+
+      setCteMaterialization(false);
+      explain = executor.execute(statement);
+      assertFalse(explain, explain.contains("CteScan"));
+    } finally {
+      setCteMaterialization(true);
+    }
+  }
+
+  private void setCteMaterialization(boolean enable) {
+    executor.execute(String.format("SET CONFIG \"enableCteMaterialization\" \"%s\";", enable));
+  }
+
+  @Test
   public void testValueToMeta() {
     String insert =
         "INSERT INTO test(key, a.a, a.b, b.a, c.b) VALUES "
@@ -7229,6 +7314,7 @@ public class SQLSessionIT {
                 "enableRestService",
                 "parallelGroupByPoolNum",
                 "enablePushDown",
+                "enableCteMaterialization",
                 "loadBalanceCheckInterval",
                 "parallelApplyFuncGroupsThreshold",
                 "timePrecision",

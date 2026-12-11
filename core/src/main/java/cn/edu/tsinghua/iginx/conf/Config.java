@@ -147,6 +147,8 @@ public class Config {
 
   private boolean enablePushDown = true;
 
+  private boolean enableCteMaterialization = true;
+
   private boolean useStreamExecutor = true;
 
   private boolean enableMemoryControl = true;
@@ -700,6 +702,14 @@ public class Config {
 
   public void setEnablePushDown(boolean enablePushDown) {
     this.enablePushDown = enablePushDown;
+  }
+
+  public boolean isEnableCteMaterialization() {
+    return enableCteMaterialization;
+  }
+
+  public void setEnableCteMaterialization(boolean enableCteMaterialization) {
+    this.enableCteMaterialization = enableCteMaterialization;
   }
 
   public boolean isUseStreamExecutor() {

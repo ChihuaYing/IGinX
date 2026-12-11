@@ -410,7 +410,15 @@ public class ColumnPruningRule extends Rule {
           rightColumns,
           tagFilter,
           new ArrayList<>(visitedOperators));
+    } else if (operator.getType() == OperatorType.CteScan) {
+      pruneCteScan((CteScan) operator, columns);
     }
+  }
+
+  /** CteScan 只记录本次引用需要的列，生产者按所有引用的并集裁剪 */
+  private void pruneCteScan(CteScan cteScan, Set<String> columns) {
+    cteScan.setPatterns(
+        OperatorUtils.getCteScanPatterns(cteScan.getDefinition().getName(), columns));
   }
 
   /**

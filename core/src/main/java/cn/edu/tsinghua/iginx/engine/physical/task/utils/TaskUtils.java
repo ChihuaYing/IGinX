@@ -21,15 +21,19 @@ package cn.edu.tsinghua.iginx.engine.physical.task.utils;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.task.BinaryMemoryPhysicalTask;
+import cn.edu.tsinghua.iginx.engine.physical.task.CteScanTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.MemoryPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.MultipleMemoryPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.PhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.TaskExecuteResult;
 import cn.edu.tsinghua.iginx.engine.physical.task.UnaryMemoryPhysicalTask;
+import cn.edu.tsinghua.iginx.engine.shared.operator.CteDefinition;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import org.slf4j.Logger;
@@ -75,6 +79,43 @@ public class TaskUtils {
         break;
       default:
         throw new RuntimeException("unknown task type: " + root.getType());
+    }
+  }
+
+  /** 收集 root 直接或间接引用的物化 CTE，每个 CTE 返回一个 CteScanTask，按 CTE 声明顺序排列。 */
+  public static List<CteScanTask> findCteScanTasks(PhysicalTask root) {
+    Map<CteDefinition, CteScanTask> cteScanTasks = new IdentityHashMap<>();
+    findCteScanTasks(root, cteScanTasks, Collections.newSetFromMap(new IdentityHashMap<>()));
+    List<CteScanTask> result = new ArrayList<>(cteScanTasks.values());
+    result.sort(Comparator.comparingInt(task -> task.getCteScan().getDefinition().getId()));
+    return result;
+  }
+
+  private static void findCteScanTasks(
+      PhysicalTask root, Map<CteDefinition, CteScanTask> cteScanTasks, Set<PhysicalTask> visited) {
+    if (root == null || !visited.add(root)) {
+      return;
+    }
+    if (root instanceof CteScanTask) {
+      cteScanTasks.putIfAbsent(
+          ((CteScanTask) root).getCteScan().getDefinition(), (CteScanTask) root);
+    }
+    switch (root.getType()) {
+      case BinaryMemory:
+        BinaryMemoryPhysicalTask binaryMemoryPhysicalTask = (BinaryMemoryPhysicalTask) root;
+        findCteScanTasks(binaryMemoryPhysicalTask.getParentTaskA(), cteScanTasks, visited);
+        findCteScanTasks(binaryMemoryPhysicalTask.getParentTaskB(), cteScanTasks, visited);
+        break;
+      case UnaryMemory:
+        findCteScanTasks(((UnaryMemoryPhysicalTask) root).getParentTask(), cteScanTasks, visited);
+        break;
+      case MultipleMemory:
+        for (PhysicalTask parentTask : ((MultipleMemoryPhysicalTask) root).getParentTasks()) {
+          findCteScanTasks(parentTask, cteScanTasks, visited);
+        }
+        break;
+      default:
+        break;
     }
   }
 

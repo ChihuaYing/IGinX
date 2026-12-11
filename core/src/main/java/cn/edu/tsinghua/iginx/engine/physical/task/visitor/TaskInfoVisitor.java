@@ -45,6 +45,12 @@ public class TaskInfoVisitor implements TaskVisitor {
     return maxLen;
   }
 
+  /** 在后续任务树之前插入一行标题，用于分隔物化 CTE 的生产者任务树 */
+  public void addTitle(String title) {
+    maxLen = Math.max(maxLen, title.length());
+    cache.add(new Object[] {title, new byte[0], new byte[0], new byte[0], null});
+  }
+
   @Override
   public void enter() {
     depth++;

@@ -36,6 +36,8 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.expr.ConstantExpression;
+import cn.edu.tsinghua.iginx.engine.shared.operator.CteDefinition;
+import cn.edu.tsinghua.iginx.engine.shared.operator.CteScan;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Project;
 import cn.edu.tsinghua.iginx.engine.shared.source.ConstantSource;
 import cn.edu.tsinghua.iginx.thrift.DataType;
@@ -351,6 +353,45 @@ public class PhysicalTaskDagTest {
 
     assertSame(failure, assertThrows(PhysicalException.class, sharedResult::acquire));
     assertSame(failure, assertThrows(PhysicalException.class, sharedResult::acquire));
+  }
+
+  @Test
+  public void testCteScanTasksProjectSharedResult() throws Exception {
+    RequestContext context = newContext();
+    Header header =
+        new Header(
+            Field.KEY,
+            Arrays.asList(new Field("c.v", DataType.LONG), new Field("c.w", DataType.LONG)));
+    List<Row> rows =
+        Arrays.asList(
+            new Row(header, 1, new Object[] {10L, 100L}),
+            new Row(header, 2, new Object[] {20L, 200L}));
+    FixedResultTask producer =
+        new FixedResultTask(new TaskExecuteResult(new Table(header, rows)), context);
+    SharedResult sharedResult = new SharedResult(producer);
+    CteDefinition definition = new CteDefinition(0, "c", null);
+    CteScanTask scanW =
+        new CteScanTask(
+            new CteScan(definition, Collections.singletonList("c.w")), sharedResult, context);
+    CteScanTask scanAll = new CteScanTask(new CteScan(definition), sharedResult, context);
+    producer.addFollowerTask(scanW);
+    producer.addFollowerTask(scanAll);
+    BinaryMemoryPhysicalTask root =
+        new BinaryMemoryPhysicalTask(Collections.emptyList(), scanW, scanAll, context);
+    assertEquals(Collections.singletonList(scanW), TaskUtils.findCteScanTasks(root));
+
+    submit(producer);
+
+    Table tableW = (Table) awaitResult(scanW).getRowStream();
+    assertTrue(tableW.getHeader().hasKey());
+    assertEquals(1, tableW.getHeader().getFieldSize());
+    assertEquals("c.w", tableW.getHeader().getField(0).getName());
+    assertEquals(Arrays.asList(100L, 200L), values(tableW.getRows()));
+    assertEquals(2L, tableW.getRow(1).getKey());
+
+    Table tableAll = (Table) awaitResult(scanAll).getRowStream();
+    assertEquals(2, tableAll.getHeader().getFieldSize());
+    assertEquals(Arrays.asList(10L, 20L), values(tableAll.getRows()));
   }
 
   private static List<Object> values(List<Row> rows) {

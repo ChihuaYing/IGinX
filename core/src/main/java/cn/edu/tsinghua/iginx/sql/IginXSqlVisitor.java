@@ -172,6 +172,9 @@ import java.util.stream.Collectors;
 
 public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
+  // 正在解析的 CTE 定义中出现的 CTE 引用；为 null 表示当前解析的是主查询
+  private List<CommonTableExpression> pendingCteReferences = null;
+
   @Override
   public Statement visitSqlStatement(SqlStatementContext ctx) {
     return visit(ctx.statement());
@@ -390,31 +393,44 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
   }
 
   private void parseCteClause(CteClauseContext ctx, List<CommonTableExpression> cteList) {
-    for (CommonTableExprContext cteCtx : ctx.commonTableExpr()) {
-      String name = parseIdentifier(cteCtx.cteName().identifier());
-      SelectStatement statement = parseQueryClause(cteCtx.queryClause(), cteList, false);
-      if (cteCtx.orderByClause() != null) {
-        parseOrderByClause(cteCtx.orderByClause(), statement);
-      }
-      if (cteCtx.limitClause() != null) {
-        parseLimitClause(cteCtx.limitClause(), statement);
-      }
-      if (cteCtx.columnsList() != null) {
-        List<String> columns = new ArrayList<>();
-        for (CteColumnContext columnCtx : cteCtx.columnsList().cteColumn()) {
-          columns.add(parseIdentifier(columnCtx.identifier()));
+    try {
+      for (CommonTableExprContext cteCtx : ctx.commonTableExpr()) {
+        pendingCteReferences = new ArrayList<>();
+        CommonTableExpression cte = parseCommonTableExpr(cteCtx, cteList);
+        for (CommonTableExpression referenced : pendingCteReferences) {
+          referenced.addReference(cte);
         }
-        if (columns.size() != statement.getExpressions().size()) {
-          throw new SQLParserException(
-              String.format(
-                  "CTE %s's renamed columns' size is %s, while selected expressions' size is %s",
-                  name, columns.size(), statement.getExpressions().size()));
-        }
-        cteList.add(new CommonTableExpression(statement, name, columns));
-      } else {
-        cteList.add(new CommonTableExpression(statement, name));
+        cteList.add(cte);
       }
+    } finally {
+      pendingCteReferences = null;
     }
+  }
+
+  private CommonTableExpression parseCommonTableExpr(
+      CommonTableExprContext cteCtx, List<CommonTableExpression> cteList) {
+    String name = parseIdentifier(cteCtx.cteName().identifier());
+    SelectStatement statement = parseQueryClause(cteCtx.queryClause(), cteList, false);
+    if (cteCtx.orderByClause() != null) {
+      parseOrderByClause(cteCtx.orderByClause(), statement);
+    }
+    if (cteCtx.limitClause() != null) {
+      parseLimitClause(cteCtx.limitClause(), statement);
+    }
+    if (cteCtx.columnsList() == null) {
+      return new CommonTableExpression(statement, name);
+    }
+    List<String> columns = new ArrayList<>();
+    for (CteColumnContext columnCtx : cteCtx.columnsList().cteColumn()) {
+      columns.add(parseIdentifier(columnCtx.identifier()));
+    }
+    if (columns.size() != statement.getExpressions().size()) {
+      throw new SQLParserException(
+          String.format(
+              "CTE %s's renamed columns' size is %s, while selected expressions' size is %s",
+              name, columns.size(), statement.getExpressions().size()));
+    }
+    return new CommonTableExpression(statement, name, columns);
   }
 
   private SelectStatement parseQueryClause(
@@ -759,6 +775,11 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       String fromPath = parsePath(ctx.path());
       for (CommonTableExpression cte : cteList) {
         if (cte.getName().equals(fromPath)) {
+          if (pendingCteReferences != null) {
+            pendingCteReferences.add(cte);
+          } else {
+            cte.addReference(null);
+          }
           return ctx.asClause() != null
               ? new CteFromPart(cte, parseIdentifier(ctx.asClause().identifier()))
               : new CteFromPart(cte);
